@@ -70,6 +70,19 @@ def apply_product_name_alias(value) -> str:
     return PRODUCT_NAME_ALIASES.get(raw, raw)
 
 
+def pos_item_code(pos_code, pos_name) -> str:
+    """
+    POS 행의 내부 상품코드.
+    - 망포점 POS: '상품코드' 칸이 비어 있고 '상품명'에 코드(TAB(C) 등)를 그대로 적어 둠 → 상품명 사용
+    - 영통점 POS: '상품명'은 손님용 메뉴명("라운지 입장료"), '상품코드' 칸에 코드("라운지입장료") → 상품코드 사용
+    상품코드 칸이 채워져 있으면 그것을, 비어 있으면 상품명(별칭 적용)을 쓴다.
+    """
+    code = safe_str(pos_code)
+    if code and code.lower() != "nan":
+        return code
+    return apply_product_name_alias(pos_name)
+
+
 # POS 엑셀 컬럼명이 바뀐 경우를 표준 컬럼명으로 맞춘다 (공백·줄바꿈 무시하고 비교).
 # 2026-12: "실판매금액 (할인, 옵션 포함)" → "실판매금액 (할인, 옵션 반영)" 으로 바뀌어 내려옴.
 NET_SALES_COLUMN = "실판매금액 \n (할인, 옵션 포함)"
@@ -120,7 +133,7 @@ def clean_item_df(df_item: pd.DataFrame) -> pd.DataFrame:
     df["order_no"] = df["주문번호"].astype(str).str.strip()
     df["payment_status"] = df["결제상태"].apply(safe_str)
     df["order_channel"] = df["주문채널"].apply(safe_str)
-    df["product_code_raw"] = df["상품명"].apply(apply_product_name_alias)
+    df["product_code_raw"] = [pos_item_code(c, n) for c, n in zip(df["상품코드"], df["상품명"])]
     df["product_code"] = df["product_code_raw"].apply(normalize_product_code)
     df["category"] = df["카테고리"].apply(safe_str)
     df["option_name"] = df["옵션"].apply(safe_str)
