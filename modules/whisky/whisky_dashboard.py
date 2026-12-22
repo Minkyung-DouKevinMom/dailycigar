@@ -283,14 +283,14 @@ def render_db_download() -> None:
     st.subheader("DB 다운로드")
     path = wdb.get_db_path()
     if not os.path.exists(path):
-        st.error(f"위스키 DB 파일을 찾을 수 없습니다: {path}")
+        st.error(f"노벤타(위스키) DB 파일을 찾을 수 없습니다: {path}")
         return
     with open(path, "rb") as f:
         st.download_button(
-            "현재 위스키 DB 다운로드", data=f.read(), file_name="whisky.db",
+            "현재 노벤타 DB 다운로드", data=f.read(), file_name="whisky.db",
             mime="application/octet-stream", use_container_width=True, key="whisky_db_download",
         )
-    st.caption("데일리시가(cigar.db)와 분리된 위스키 전용 파일(whisky.db)입니다.")
+    st.caption("데일리시가(cigar.db)와 분리된 노벤타(위스키) 전용 파일(whisky.db)입니다.")
 
 
 # =========================================================
@@ -299,7 +299,7 @@ def render_db_download() -> None:
 def render_home() -> None:
     import streamlit as st
 
-    st.caption("위스키는 개인사업자 매출이라 데일리시가(법인) 장부와 분리해 whisky.db 에 따로 저장합니다.")
+    st.caption("노벤타(위스키)는 개인사업자 매출이라 데일리시가(법인) 장부와 분리해 whisky.db 에 따로 저장합니다.")
 
     today = pd.Timestamp.today().normalize()
     last_30_start = today - pd.Timedelta(days=29)
