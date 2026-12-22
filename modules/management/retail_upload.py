@@ -70,8 +70,27 @@ def apply_product_name_alias(value) -> str:
     return PRODUCT_NAME_ALIASES.get(raw, raw)
 
 
+# POS 엑셀 컬럼명이 바뀐 경우를 표준 컬럼명으로 맞춘다 (공백·줄바꿈 무시하고 비교).
+# 2026-12: "실판매금액 (할인, 옵션 포함)" → "실판매금액 (할인, 옵션 반영)" 으로 바뀌어 내려옴.
+NET_SALES_COLUMN = "실판매금액 \n (할인, 옵션 포함)"
+COLUMN_ALIASES = {
+    "실판매금액(할인,옵션포함)": NET_SALES_COLUMN,
+    "실판매금액(할인,옵션반영)": NET_SALES_COLUMN,
+}
+
+
+def normalize_item_columns(df: pd.DataFrame) -> pd.DataFrame:
+    rename = {}
+    for col in df.columns:
+        key = re.sub(r"\s+", "", str(col))
+        target = COLUMN_ALIASES.get(key)
+        if target and col != target and target not in df.columns:
+            rename[col] = target
+    return df.rename(columns=rename) if rename else df
+
+
 def load_excel(uploaded_file):
-    return pd.read_excel(uploaded_file, sheet_name=ITEM_SHEET_NAME)
+    return normalize_item_columns(pd.read_excel(uploaded_file, sheet_name=ITEM_SHEET_NAME))
 
 
 def clean_item_df(df_item: pd.DataFrame) -> pd.DataFrame:
