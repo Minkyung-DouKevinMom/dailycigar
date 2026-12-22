@@ -168,7 +168,8 @@ def render():
         total = len(df)
         active_cnt = int((df["is_active"] == 1).sum())
 
-        m1, m2, m3, m4, m5 = st.columns(5)
+        m1, m2 = st.columns(2)
+        m3, m4, m5 = st.columns(3)
         m1.metric("전체 품목", f"{total:,}개")
         m2.metric("활성", f"{active_cnt:,}개")
         m3.metric("평균 공급가", _fmt(df["supply_price_krw"].mean()))

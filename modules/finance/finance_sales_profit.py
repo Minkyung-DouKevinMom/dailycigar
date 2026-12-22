@@ -159,7 +159,9 @@ def render_sales_combined():
         total_sales = retail_sales + wholesale_sales
         total_profit = retail_profit + wholesale_profit
 
-        m1, m2, m3, m4, m5, m6 = st.columns(6)
+        # 한 줄에 3개씩 (기본 디자인에서 6개를 한 줄에 두면 금액이 잘림)
+        m1, m3, m5 = st.columns(3)
+        m2, m4, m6 = st.columns(3)
         m1.metric("소매매출", fmt_krw(retail_sales))
         m2.metric("소매이익", fmt_krw(retail_profit))
         m3.metric("도매매출", fmt_krw(wholesale_sales))

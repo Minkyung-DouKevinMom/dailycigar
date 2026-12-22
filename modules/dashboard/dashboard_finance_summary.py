@@ -38,31 +38,6 @@ def fmt_pct(value) -> str:
         return "0.0%"
 
 
-def inject_expense_metric_css():
-    st.markdown(
-        '''
-        <style>
-        /* 첫 번째 4개 KPI 카드 중 두 번째 카드(월 지출)만 색상 반전 */
-        div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:nth-of-type(2) div[data-testid="stMetricDelta"] svg {
-            color: rgb(220, 38, 38) !important;
-            fill: rgb(220, 38, 38) !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:nth-of-type(2) div[data-testid="stMetricDelta"] > div {
-            color: rgb(220, 38, 38) !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:nth-of-type(2) div[data-testid="stMetricDelta"][data-streamlit-negative="true"] svg {
-            color: rgb(22, 163, 74) !important;
-            fill: rgb(22, 163, 74) !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="column"]:nth-of-type(2) div[data-testid="stMetricDelta"][data-streamlit-negative="true"] > div {
-            color: rgb(22, 163, 74) !important;
-        }
-        </style>
-        ''',
-        unsafe_allow_html=True,
-    )
-
-
 def get_product_name_map(conn) -> dict:
     name_map = {}
 
@@ -508,6 +483,7 @@ def render():
                 "월 지출",
                 fmt_krw(current["expense_total"]),
                 fmt_delta_krw(current["expense_total"], previous["expense_total"]),
+                delta_color="inverse",  # 지출은 늘면 빨강, 줄면 초록
             )
         c3.metric(
             "월 매출총이익",
@@ -522,8 +498,6 @@ def render():
                 fmt_krw(current["operating_profit"]),
                 fmt_delta_krw(current["operating_profit"], previous["operating_profit"]),
             )
-
-        inject_expense_metric_css()
 
         c5, c6, c7, c8 = st.columns(4)
         op_margin = (
