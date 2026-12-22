@@ -24,3 +24,18 @@ def test_net_sales_column_alias(col):
     assert ru.NET_SALES_COLUMN in ru.REQUIRED_COLUMNS
     assert out[ru.NET_SALES_COLUMN].tolist() == [1000]
     assert "상품명" in out.columns
+
+
+@pytest.mark.parametrize(
+    "pos_code, pos_name, expected",
+    [
+        (float("nan"), "TAB(C)", "TAB(C)"),          # 망포점: 상품코드 비어 있음 → 상품명이 코드
+        (None, "@사용료", "사용료"),                   # 망포점: 상품명 별칭 적용
+        ("", "DJU 빈티지 하프코로나", "DJU(HC)"),
+        ("라운지입장료", "라운지 입장료", "라운지입장료"),  # 영통점: 상품코드 칸 사용
+        ("시가차지", "외부 시가 반입료", "시가차지"),
+        (" TAB(R) ", "TAB(R)", "TAB(R)"),
+    ],
+)
+def test_pos_item_code_prefers_code_column(pos_code, pos_name, expected):
+    assert ru.pos_item_code(pos_code, pos_name) == expected
