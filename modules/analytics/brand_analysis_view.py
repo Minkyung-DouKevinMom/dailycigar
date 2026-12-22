@@ -2,10 +2,11 @@ import pandas as pd
 import streamlit as st
 import altair as alt
 
-from db import get_stock_summary, get_gift_set_component_attribution
+from db import STORE_DEFAULT, get_stock_summary, get_gift_set_component_attribution
 
 from modules.common.dbutil import get_conn, table_exists, view_exists, get_table_columns
 from modules.common.fmt import fmt_krw, normalize_code
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
 
 
 # ── 하드코딩: 특정 상품코드에 대한 계산 예외 처리 ──
@@ -295,18 +296,23 @@ def get_cigar_product_codes(conn) -> set:
     return set(df["product_code"].dropna().tolist())
 
 
-def get_retail_brand_product_data(conn, date_from: str | None, date_to: str | None) -> pd.DataFrame:
+def get_retail_brand_product_data(
+    conn, date_from: str | None, date_to: str | None, store_code: str | None = None
+) -> pd.DataFrame:
+    """store_code 를 주면 그 매장 소매만 (None = 전체)."""
     if not view_exists(conn, "v_retail_sales_enriched"):
         return pd.DataFrame(
             columns=["brand", "product_code", "product_name", "qty", "sales", "profit"]
         )
 
+    conds, params = [], []
     if date_from and date_to:
-        where = "WHERE sale_date BETWEEN ? AND ?"
-        params = [date_from, date_to]
-    else:
-        where = ""
-        params = []
+        conds.append("sale_date BETWEEN ? AND ?")
+        params += [date_from, date_to]
+    if is_store_scoped(store_code):
+        conds.append("COALESCE(store_code, ?) = ?")
+        params += [STORE_DEFAULT, store_code]
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
 
     sql = f"""
     SELECT
@@ -404,7 +410,7 @@ def get_cigar_brand_map(conn, cigar_codes: set) -> dict:
 
 
 def get_gift_set_cigar_out(
-    conn, cigar_codes: set, date_from: str | None, date_to: str | None
+    conn, cigar_codes: set, date_from: str | None, date_to: str | None, store_code: str | None = None
 ) -> pd.DataFrame:
     """
     선물세트(gift_set)로 차감된 시가 상품 수량.
@@ -421,6 +427,10 @@ def get_gift_set_cigar_out(
     if date_from and date_to:
         where += " AND so.out_date BETWEEN ? AND ?"
         params = [date_from, date_to]
+    if is_store_scoped(store_code):
+        # 매장 구분 도입 전 행(store_code 비어 있음)은 기본 매장 판매분
+        where += " AND COALESCE(NULLIF(TRIM(so.store_code), ''), ?) = ?"
+        params += [STORE_DEFAULT, store_code]
 
     sql = f"""
     SELECT
@@ -676,9 +686,17 @@ def render():
             date_to = end_date.strftime("%Y-%m-%d")
             period_label = f"{year}-{month:02d}"
 
+        store_code = render_store_scope(key="brand_analysis_store")
+        render_scope_note(store_code)
+
         # ── 데이터 조회 ────────────────────────────────────────────
-        retail_df = get_retail_brand_product_data(conn, date_from, date_to)
-        wholesale_df = get_wholesale_brand_product_data(conn, date_from, date_to)
+        retail_df = get_retail_brand_product_data(conn, date_from, date_to, store_code)
+        # 도매는 매장 구분이 없어 매장 선택 시 제외
+        wholesale_df = (
+            get_wholesale_brand_product_data(conn, date_from, date_to).iloc[0:0]
+            if is_store_scoped(store_code)
+            else get_wholesale_brand_product_data(conn, date_from, date_to)
+        )
 
         # ── 시가 상품만 대상으로 필터링 (재고관리 총출고와 집계 기준 통일) ──
         cigar_codes = get_cigar_product_codes(conn)
@@ -701,7 +719,7 @@ def render():
         # ── 선물세트로 차감된 시가 수량 추가 (매출·이익은 0, 수량만) ──
         # 이미 기프트패키지(non_cigar) 상품 판매로 매출/이익이 잡혀 있으므로
         # 여기서는 "판매수량"에만 반영해 재고관리 총출고 수와 기준을 맞춘다.
-        gift_set_df = get_gift_set_cigar_out(conn, cigar_codes, date_from, date_to)
+        gift_set_df = get_gift_set_cigar_out(conn, cigar_codes, date_from, date_to, store_code)
         if not gift_set_df.empty:
             brand_map = get_cigar_brand_map(conn, cigar_codes)
             gift_set_df["brand"] = (

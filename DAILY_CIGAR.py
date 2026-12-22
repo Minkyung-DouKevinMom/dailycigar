@@ -5,6 +5,7 @@ import streamlit as st
 from modules.common.dbutil import get_conn, get_db_path, get_table_columns, pick_col, has_table
 from modules.common.fmt import fmt_krw, fmt_count
 from modules.common.sales_query import load_retail_sales, load_wholesale_sales
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
 from modules.common.upload_status import render_retail_upload_status
 from modules.dashboard.month_cumulative import render_month_cumulative
 from modules.dashboard.sales_trend import render_sales_trend
@@ -103,11 +104,11 @@ def render_db_download_section():
 # =========================
 # 매출 로딩
 # =========================
-def get_retail_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
-    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales) → 홈 화면 컬럼명."""
+def get_retail_month_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales) → 홈 화면 컬럼명. store_code=None 은 전체."""
     cols = ["dt", "sales_amount", "margin_amount", "customer_name",
             "sales_type", "product_code", "product_name", "qty", "unit_price"]
-    df = load_retail_sales(conn, date_from, date_to)
+    df = load_retail_sales(conn, date_from, date_to, store_code=store_code)
     if df.empty:
         return pd.DataFrame(columns=cols)
     df = df.rename(columns={"net_sales_amount": "sales_amount", "retail_gross_profit_krw": "margin_amount"})
@@ -145,11 +146,14 @@ def get_wholesale_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame
     return df[cols]
 
 
-def load_period_sales(conn, date_from: str, date_to: str) -> pd.DataFrame:
+def load_period_sales(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    """소매+도매. 매장을 고르면(store_code) 그 매장 소매만 — 도매는 매장 구분이 없어 제외."""
     frames = []
 
-    retail_df = get_retail_month_data(conn, date_from, date_to)
-    wholesale_df = get_wholesale_month_data(conn, date_from, date_to)
+    retail_df = get_retail_month_data(conn, date_from, date_to, store_code)
+    wholesale_df = (
+        pd.DataFrame() if is_store_scoped(store_code) else get_wholesale_month_data(conn, date_from, date_to)
+    )
 
     if not retail_df.empty:
         frames.append(retail_df)
@@ -277,8 +281,15 @@ try:
 
     today = pd.Timestamp.today().normalize()
 
-    # 이번 달 목표 진행률 한 줄 요약 (상세 위젯은 대시보드)
-    render_target_summary_line(conn, today.year, today.month, get_month_summary(conn, today.year, today.month))
+    # 매장 선택 (매장이 2곳 이상일 때만 표시, 기본 = 전체)
+    _sc1, _sc2 = st.columns([3, 1])
+    with _sc2:
+        store_code = render_store_scope(key="home_store")
+    scoped = is_store_scoped(store_code)
+
+    # 이번 달 목표 진행률 한 줄 요약 (상세 위젯은 대시보드) — 목표는 회사 전체 기준이라 '전체'일 때만
+    if not scoped:
+        render_target_summary_line(conn, today.year, today.month, get_month_summary(conn, today.year, today.month))
 
     month_start = today.replace(day=1)
     last_30_start = today - pd.Timedelta(days=29)
@@ -288,16 +299,24 @@ try:
         conn,
         last_30_start.strftime("%Y-%m-%d"),
         today.strftime("%Y-%m-%d"),
+        store_code,
     )
 
     sales_df = load_period_sales(
         conn,
         compare_period_start.strftime("%Y-%m-%d"),
         today.strftime("%Y-%m-%d"),
+        store_code,
     )
 
     # 전체 기간 그래프용 데이터
-    all_time_df = load_period_sales(conn, "2000-01-01", today.strftime("%Y-%m-%d"))
+    all_time_df = load_period_sales(conn, "2000-01-01", today.strftime("%Y-%m-%d"), store_code)
+
+    # 재고는 매장 구분 없이 합산하므로 소진 예측에는 항상 전 매장 판매 속도를 쓴다
+    stock_sales_df = (
+        load_period_sales(conn, last_30_start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"))
+        if scoped else last_30_df
+    )
 
     card_df = last_30_df.copy()
     prior_df = split_period(sales_df, today, window_days=30)[1]
@@ -311,6 +330,7 @@ try:
         f"계산기간: {last_30_start.strftime('%Y-%m-%d')}\\~{today.strftime('%Y-%m-%d')}  |  "
         f"증감 비교 대상: 이전 30일 {prior_start.strftime('%Y-%m-%d')}\\~{prior_end.strftime('%Y-%m-%d')}"
     )
+    render_scope_note(store_code)
 
     k1, k2, k3, k4 = st.columns(4)
     metric_with_caption(
@@ -367,8 +387,10 @@ try:
     # 현재고는 한 번만 조회해서 소진 임박 / 장기 미판매 두 섹션이 함께 사용
     stock_df = get_current_stock_df(conn)
 
-    # 재고 소진 임박 (최근 30일 판매 속도 기준) — card_df = 최근 30일 판매
-    render_stock_depletion(stock_df, card_df, today)
+    # 재고 소진 임박 (최근 30일 판매 속도 기준) — 재고는 전 매장 합산이라 전 매장 판매로 계산
+    if scoped:
+        st.caption("※ 재고는 매장 구분 없이 합산 관리하므로 아래 재고 섹션은 매장 선택과 관계없이 전체 기준입니다.")
+    render_stock_depletion(stock_df, stock_sales_df, today)
 
     st.markdown("")
 

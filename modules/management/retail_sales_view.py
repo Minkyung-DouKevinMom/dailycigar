@@ -11,6 +11,7 @@ from db import apply_non_cigar_margin_logic
 
 from modules.common.dbutil import get_conn, table_exists, view_exists, get_table_columns
 from modules.common.fmt import fmt_krw as format_krw
+from modules.common.sales_query import count_retail_orders, retail_order_key
 
 
 def load_filter_values(conn: sqlite3.Connection):
@@ -130,7 +131,7 @@ def calc_kpis(df: pd.DataFrame):
     # 주문번호는 일자별로 재사용되는 짧은 순번(예: '001')이라 order_no만으로
     # nunique()를 구하면 서로 다른 날짜의 주문이 같은 거래로 합쳐져 과소집계된다.
     if {"sale_date", "order_no"}.issubset(df.columns):
-        order_count = int(df.drop_duplicates(subset=["sale_date", "order_no"]).shape[0])
+        order_count = count_retail_orders(df)  # (판매일자, 매장, 주문번호) 기준
     elif "order_no" in df.columns:
         order_count = df["order_no"].nunique()
     else:
@@ -446,21 +447,23 @@ def render():
             st.dataframe(prettify_df(df_product), use_container_width=True, height=520)
 
         with tab3:
+            # 주문수: 같은 날 두 매장의 주문번호(001…)가 겹칠 수 있어 (일자, 매장, 주문번호) 키로 센다
+            df_for_daily = df.assign(_order_key=retail_order_key(df)) if "order_no" in df.columns else df.assign(_order_key=df.index)
             agg_map_daily = {
                 "qty": "sum",
                 "net_sales_amount": "sum",
                 "vat_amount": "sum",
-                "order_no": pd.Series.nunique,
+                "_order_key": pd.Series.nunique,
             }
             for extra in ["total_korea_cost_krw", "retail_gross_profit_krw"]:
                 if extra in df.columns:
                     agg_map_daily[extra] = "sum"
 
             df_daily = (
-                df.groupby("sale_date", dropna=False)
+                df_for_daily.groupby("sale_date", dropna=False)
                 .agg(agg_map_daily)
                 .reset_index()
-                .rename(columns={"order_no": "주문수"})
+                .rename(columns={"_order_key": "주문수"})
                 .sort_values("sale_date", ascending=False)
             )
 
