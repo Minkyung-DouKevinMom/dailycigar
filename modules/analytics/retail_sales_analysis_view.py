@@ -4,6 +4,16 @@ import altair as alt
 
 from modules.common.dbutil import get_conn, table_exists, view_exists, get_table_columns
 from modules.common.fmt import normalize_code
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
+from db import STORE_DEFAULT
+
+
+def _store_filter(cols_lower: dict, store_code: str | None) -> tuple[str, list]:
+    """retail_sales 조회용 매장 조건. 매장 미선택(None)이거나 store_code 컬럼이 없으면 조건 없음."""
+    store_col = cols_lower.get("store_code")
+    if not is_store_scoped(store_code) or not store_col:
+        return "", []
+    return f"AND COALESCE(NULLIF(TRIM({store_col}), ''), ?) = ?", [STORE_DEFAULT, store_code]
 
 
 def get_non_cigar_category_map(conn) -> dict:
@@ -46,7 +56,7 @@ def get_non_cigar_category_map(conn) -> dict:
     return dict(zip(df["product_code"], df["category"]))
 
 
-def get_packaging_trend_data(conn) -> pd.DataFrame:
+def get_packaging_trend_data(conn, store_code: str | None = None) -> pd.DataFrame:
     if not table_exists(conn, "retail_sales"):
         return pd.DataFrame(columns=["sale_month", "포장구분", "금액"])
 
@@ -63,6 +73,7 @@ def get_packaging_trend_data(conn) -> pd.DataFrame:
     if any(c is None for c in required):
         return pd.DataFrame(columns=["sale_month", "포장구분", "금액"])
 
+    store_where, store_params = _store_filter(cols_lower, store_code)
     sql = f"""
     SELECT
         {sale_date_col} AS sale_date,
@@ -72,8 +83,9 @@ def get_packaging_trend_data(conn) -> pd.DataFrame:
         COALESCE({order_discount_name_col}, '') AS order_discount_name
     FROM retail_sales
     WHERE COALESCE({sale_date_col}, '') <> ''
+    {store_where}
     """
-    df = pd.read_sql_query(sql, conn)
+    df = pd.read_sql_query(sql, conn, params=store_params)
 
     if df.empty:
         return pd.DataFrame(columns=["sale_month", "포장구분", "금액"])
@@ -147,7 +159,7 @@ def render_packaging_trend_chart(trend_df: pd.DataFrame):
 
     st.altair_chart(chart, use_container_width=True)
 
-def get_usage_fee_trend_data(conn) -> pd.DataFrame:
+def get_usage_fee_trend_data(conn, store_code: str | None = None) -> pd.DataFrame:
     if not table_exists(conn, "retail_sales"):
         return pd.DataFrame(columns=["sale_month", "사용료금액"])
 
@@ -162,6 +174,7 @@ def get_usage_fee_trend_data(conn) -> pd.DataFrame:
     if any(c is None for c in required):
         return pd.DataFrame(columns=["sale_month", "사용료금액"])
 
+    store_where, store_params = _store_filter(cols_lower, store_code)
     sql = f"""
     SELECT
         {sale_date_col} AS sale_date,
@@ -169,8 +182,9 @@ def get_usage_fee_trend_data(conn) -> pd.DataFrame:
         COALESCE({unit_price_col}, 0) AS unit_price
     FROM retail_sales
     WHERE COALESCE({sale_date_col}, '') <> ''
+    {store_where}
     """
-    df = pd.read_sql_query(sql, conn)
+    df = pd.read_sql_query(sql, conn, params=store_params)
 
     if df.empty:
         return pd.DataFrame(columns=["sale_month", "사용료금액"])
@@ -224,7 +238,7 @@ def render_usage_fee_trend_chart(trend_df: pd.DataFrame):
     st.altair_chart(chart, use_container_width=True)
 
 
-def get_delivery_trend_data(conn) -> pd.DataFrame:
+def get_delivery_trend_data(conn, store_code: str | None = None) -> pd.DataFrame:
     """월별 × 배송구분(택배/매장) 판매금액(net_sales_amount) 합계."""
     if not table_exists(conn, "retail_sales"):
         return pd.DataFrame(columns=["sale_month", "배송구분", "금액"])
@@ -250,6 +264,7 @@ def get_delivery_trend_data(conn) -> pd.DataFrame:
         else f"COALESCE({net_sales_col}, 0)"
     )
 
+    store_where, store_params = _store_filter(cols_lower, store_code)
     sql = f"""
     SELECT
         {sale_date_col} AS sale_date,
@@ -257,8 +272,9 @@ def get_delivery_trend_data(conn) -> pd.DataFrame:
         UPPER(TRIM(COALESCE({delivery_col}, 'N'))) AS delivery_yn
     FROM retail_sales
     WHERE COALESCE({sale_date_col}, '') <> ''
+    {store_where}
     """
-    df = pd.read_sql_query(sql, conn)
+    df = pd.read_sql_query(sql, conn, params=store_params)
 
     if df.empty:
         return pd.DataFrame(columns=["sale_month", "배송구분", "금액"])
@@ -382,11 +398,14 @@ def get_cigar_product_codes(conn) -> set:
     return set(df["product_code"].dropna().tolist())
 
 
-def get_retail_brand_product_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
+def get_retail_brand_product_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
     if not view_exists(conn, "v_retail_sales_enriched"):
         return pd.DataFrame(columns=["brand", "product_code", "product_name", "qty", "sales", "profit"])
 
-    sql = """
+    store_where, store_params = _store_filter(
+        {c.lower(): c for c in get_table_columns(conn, "v_retail_sales_enriched")}, store_code
+    )
+    sql = f"""
     SELECT
         COALESCE(category, '미분류') AS brand,
         COALESCE(product_code, product_code_raw, '') AS product_code,
@@ -396,8 +415,9 @@ def get_retail_brand_product_data(conn, date_from: str, date_to: str) -> pd.Data
         COALESCE(retail_gross_profit_krw, 0) AS profit
     FROM v_retail_sales_enriched
     WHERE sale_date BETWEEN ? AND ?
+    {store_where}
     """
-    df = pd.read_sql_query(sql, conn, params=[date_from, date_to])
+    df = pd.read_sql_query(sql, conn, params=[date_from, date_to] + store_params)
 
     for c in ["qty", "sales", "profit"]:
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
@@ -414,7 +434,9 @@ def render():
         current_year = today.year
         current_month = today.month
 
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
+        with c3:
+            store_code = render_store_scope(key="retail_analysis_store")
         with c1:
             year = st.selectbox(
                 "연도",
@@ -437,6 +459,7 @@ def render():
             conn,
             start_date.strftime("%Y-%m-%d"),
             end_date.strftime("%Y-%m-%d"),
+            store_code,
         )
 
         if retail_df.empty:
@@ -500,17 +523,17 @@ def render():
 
         st.divider()
 
-        trend_df = get_packaging_trend_data(conn)
+        trend_df = get_packaging_trend_data(conn, store_code)
         render_packaging_trend_chart(trend_df)
 
         st.divider()
 
-        usage_fee_trend_df = get_usage_fee_trend_data(conn)
+        usage_fee_trend_df = get_usage_fee_trend_data(conn, store_code)
         render_usage_fee_trend_chart(usage_fee_trend_df)
 
         st.divider()
 
-        delivery_trend_df = get_delivery_trend_data(conn)
+        delivery_trend_df = get_delivery_trend_data(conn, store_code)
         render_delivery_trend_chart(delivery_trend_df)
 
     finally:

@@ -2,57 +2,33 @@ import pandas as pd
 import streamlit as st
 import plotly.express as px
 
-from db import apply_non_cigar_margin_logic
-
-
-# =========================
-# 공통
-# =========================
 from modules.common.dbutil import get_conn
 from modules.common.fmt import fmt_krw, apply_currency_format as apply_currency
+from modules.common.sales_query import load_retail_sales, load_wholesale_sales
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
+
+PROFIT_COLUMNS = ["product_code", "product_name", "qty", "net_sales_amount", "total_korea_cost_krw", "retail_gross_profit_krw"]
 
 
 # =========================
-# 데이터 로딩
+# 데이터 로딩 (정본: modules.common.sales_query)
 # =========================
-def get_retail(conn):
-    try:
-        df = pd.read_sql_query("""
-            SELECT 
-                product_code,
-                mst_product_name AS product_name,
-                mst_size_name AS size_name,
-                category,
-                qty,
-                sales_supply_amount_krw AS net_sales_amount,
-                total_korea_cost_krw,
-                retail_gross_profit_krw
-            FROM v_retail_sales_enriched
-        """, conn)
-    except:
-        return pd.DataFrame()
-
-    df = apply_non_cigar_margin_logic(df, conn)
-
-    return df
+def get_retail(conn, store_code: str | None = None) -> pd.DataFrame:
+    """소매 (부가세 제외 매출, 시가 외 원가/이익 보정 완료). store_code=None 은 전체."""
+    df = load_retail_sales(conn, store_code=store_code)
+    if df.empty:
+        return pd.DataFrame(columns=PROFIT_COLUMNS)
+    return df[PROFIT_COLUMNS].copy()
 
 
-def get_wholesale(conn):
-    try:
-        df = pd.read_sql_query("""
-            SELECT 
-                product_code,
-                product_name,
-                qty,
-                sales_amount AS net_sales_amount,
-                (qty * unit_cost) AS total_korea_cost_krw,
-                profit_amount AS retail_gross_profit_krw
-            FROM v_wholesale_sales
-        """, conn)
-    except:
-        return pd.DataFrame()
-
-    return df
+def get_wholesale(conn, store_code: str | None = None) -> pd.DataFrame:
+    """도매. 매장 구분이 없어 매장을 고르면 빈 데이터."""
+    if is_store_scoped(store_code):
+        return pd.DataFrame(columns=PROFIT_COLUMNS)
+    df = load_wholesale_sales(conn)
+    if df.empty:
+        return pd.DataFrame(columns=PROFIT_COLUMNS)
+    return df.rename(columns={"gross_profit_krw": "retail_gross_profit_krw"})[PROFIT_COLUMNS].copy()
 
 
 # =========================
@@ -64,8 +40,11 @@ def render():
     conn = get_conn()
 
     try:
-        retail = get_retail(conn)
-        wholesale = get_wholesale(conn)
+        store_code = render_store_scope(key="fin_product_store")
+        render_scope_note(store_code)
+
+        retail = get_retail(conn, store_code)
+        wholesale = get_wholesale(conn, store_code)
 
         frames = []
         if not retail.empty:

@@ -246,3 +246,28 @@ def sum_sales_profit(df: pd.DataFrame, sales_col: str, profit_col: str) -> tuple
     if df is None or df.empty:
         return 0.0, 0.0
     return float(df[sales_col].sum()), float(df[profit_col].sum())
+
+
+def retail_order_key(df: pd.DataFrame) -> pd.Series:
+    """
+    소매 '주문 1건'을 구분하는 키 = (판매일자, 매장, 주문번호).
+    POS 주문번호는 매일·매장마다 001부터 다시 매겨지므로 주문번호만, 또는 (일자, 주문번호)만으로
+    세면 서로 다른 날짜/매장의 주문이 한 건으로 합쳐져 건수가 적게 나온다.
+    store_code 가 없거나 비어 있으면 STORE_DEFAULT 로 본다 (매장 구분 도입 전 데이터).
+    """
+    if df is None or df.empty:
+        return pd.Series(dtype=str)
+    date = df["sale_date"].astype(str).str[:10] if "sale_date" in df.columns else ""
+    if "store_code" in df.columns:
+        store = df["store_code"].fillna("").astype(str).str.strip().replace("", STORE_DEFAULT)
+    else:
+        store = STORE_DEFAULT
+    order = df["order_no"].fillna("").astype(str).str.strip() if "order_no" in df.columns else df.index.astype(str)
+    return date + "|" + store + "|" + order
+
+
+def count_retail_orders(df: pd.DataFrame) -> int:
+    """소매 주문 건수 (retail_order_key 기준 유니크)."""
+    if df is None or df.empty:
+        return 0
+    return int(retail_order_key(df).nunique())

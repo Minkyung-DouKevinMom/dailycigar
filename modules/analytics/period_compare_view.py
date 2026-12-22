@@ -8,6 +8,7 @@ import streamlit as st
 from modules.common.dbutil import get_conn
 from modules.common.fmt import fmt_krw
 from modules.common.sales_query import load_retail_sales, load_wholesale_sales
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
 
 
 # =========================
@@ -51,10 +52,10 @@ def fmt_delta_count(curr: float, prev: float) -> str:
 # =========================
 # 데이터 로딩
 # =========================
-def get_retail_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
-    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales) → 기간비교용 컬럼명."""
-    cols = ["sale_date", "order_no", "product_code", "qty", "sales_amount", "cost_amount", "profit_amount", "sales_type"]
-    df = load_retail_sales(conn, date_from, date_to)
+def get_retail_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales) → 기간비교용 컬럼명. store_code=None 은 전체."""
+    cols = ["sale_date", "store_code", "order_no", "product_code", "qty", "sales_amount", "cost_amount", "profit_amount", "sales_type"]
+    df = load_retail_sales(conn, date_from, date_to, store_code=store_code)
     if df.empty:
         return pd.DataFrame(columns=cols)
     df = df.rename(columns={
@@ -82,11 +83,12 @@ def get_wholesale_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
     return df[cols]
 
 
-def load_period_sales(conn, date_from: str, date_to: str) -> pd.DataFrame:
+def load_period_sales(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    """소매+도매. 매장을 고르면(store_code) 그 매장 소매만 — 도매는 매장 구분이 없어 제외."""
     frames = []
 
-    retail_df = get_retail_data(conn, date_from, date_to)
-    wholesale_df = get_wholesale_data(conn, date_from, date_to)
+    retail_df = get_retail_data(conn, date_from, date_to, store_code)
+    wholesale_df = pd.DataFrame() if is_store_scoped(store_code) else get_wholesale_data(conn, date_from, date_to)
 
     if not retail_df.empty:
         frames.append(retail_df)
@@ -120,11 +122,13 @@ def summarize_period(df: pd.DataFrame) -> dict:
 
     sales = float(df["sales_amount"].sum())
     profit = float(df["profit_amount"].sum())
-    # 거래건수 = (판매일자, 주문번호) 조합 기준 유니크 카운트.
-    # 소매 주문번호는 일자별로 재사용되는 짧은 순번(예: '001')이라 order_no만으로
-    # nunique()를 구하면 서로 다른 날짜의 주문이 같은 거래로 합쳐져 크게 과소집계된다.
+    # 거래건수 = (판매일자, 매장, 주문번호) 조합 기준 유니크 카운트.
+    # 소매 주문번호는 일자별·매장별로 재사용되는 짧은 순번(예: '001')이라 order_no만으로
+    # nunique()를 구하면 서로 다른 날짜/매장의 주문이 같은 거래로 합쳐져 크게 과소집계된다.
+    # 도매 행은 order_no 가 판매 id 라 매장 칸이 비어 있어도 서로 겹치지 않는다.
     if {"sale_date", "order_no"}.issubset(df.columns):
-        orders = int(df.drop_duplicates(subset=["sale_date", "order_no"]).shape[0])
+        key_cols = ["sale_date", "store_code", "order_no"] if "store_code" in df.columns else ["sale_date", "order_no"]
+        orders = int(df.drop_duplicates(subset=key_cols).shape[0])
     elif "order_no" in df.columns:
         orders = int(df["order_no"].nunique())
     else:
@@ -217,6 +221,11 @@ def render():
     st.caption("기간 A와 기간 B를 비교하여 매출, 이익, 객단가, 거래건수를 확인합니다.")
     st.caption("※ 시가 외 상품의 이익은 판매금액 - (매입가 × 수량) 기준으로 계산합니다.")
 
+    _s1, _s2 = st.columns([3, 1])
+    with _s2:
+        store_code = render_store_scope(key="period_store")
+    render_scope_note(store_code)
+
     a1, a2 = st.columns(2)
     with a1:
         st.markdown("#### 기간 A")
@@ -238,8 +247,8 @@ def render():
 
     conn = get_conn()
     try:
-        df_a = load_period_sales(conn, str(date_a_from), str(date_a_to))
-        df_b = load_period_sales(conn, str(date_b_from), str(date_b_to))
+        df_a = load_period_sales(conn, str(date_a_from), str(date_a_to), store_code)
+        df_b = load_period_sales(conn, str(date_b_from), str(date_b_to), store_code)
 
         sum_a = summarize_period(df_a)
         sum_b = summarize_period(df_b)

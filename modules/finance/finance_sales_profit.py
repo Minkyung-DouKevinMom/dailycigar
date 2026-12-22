@@ -9,7 +9,8 @@ import streamlit as st
 from modules.common.dbutil import get_conn, table_exists, view_exists, get_table_columns
 from modules.common.fmt import fmt_krw, apply_currency_format
 from modules.common.dates import monthify
-from modules.common.sales_query import load_retail_sales, load_wholesale_sales, retail_source
+from modules.common.sales_query import load_retail_sales, load_wholesale_sales, retail_source, retail_order_key
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
 
 
 def choose_source(conn: sqlite3.Connection, candidates: List[str]) -> Optional[str]:
@@ -28,25 +29,32 @@ def to_excel_bytes(sheets: Dict[str, pd.DataFrame]) -> bytes:
     return output.getvalue()
 
 
-def get_retail_data(conn, date_from: Optional[str], date_to: Optional[str]) -> Tuple[pd.DataFrame, str]:
-    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales). (df, source) 반환."""
+def get_retail_data(
+    conn, date_from: Optional[str], date_to: Optional[str], store_code: Optional[str] = None
+) -> Tuple[pd.DataFrame, str]:
+    """소매 데이터 (정본: modules.common.sales_query.load_retail_sales). (df, source) 반환. store_code=None 은 전체."""
     source = retail_source(conn) or ""
     if not source:
         return pd.DataFrame(), ""
-    df = load_retail_sales(conn, date_from, date_to)
+    df = load_retail_sales(conn, date_from, date_to, store_code=store_code)
     if df.empty:
         return pd.DataFrame(), source
     df = df.rename(columns={"product_name": "mst_product_name", "size_name": "mst_size_name"})
     return df, source
 
 
-def get_wholesale_data(conn, date_from: Optional[str], date_to: Optional[str]) -> Tuple[pd.DataFrame, str]:
-    """도매 데이터 (정본: modules.common.sales_query.load_wholesale_sales). (df, source) 반환."""
+def get_wholesale_data(
+    conn, date_from: Optional[str], date_to: Optional[str], store_code: Optional[str] = None
+) -> Tuple[pd.DataFrame, str]:
+    """도매 데이터 (정본: modules.common.sales_query.load_wholesale_sales). (df, source) 반환.
+    도매는 매장 구분이 없어 매장을 고르면(store_code) 빈 데이터를 돌려준다."""
     empty_cols = [
         "id", "sale_date", "partner_name", "item_type", "product_name", "product_code",
         "qty", "unit_price", "unit_cost", "sales_amount", "net_sales_amount",
         "vat_amount", "profit_amount", "gross_profit_krw", "total_korea_cost_krw"
     ]
+    if is_store_scoped(store_code):
+        return pd.DataFrame(columns=empty_cols), ""
     if not table_exists(conn, "wholesale_sales"):
         return pd.DataFrame(columns=empty_cols), ""
     df = load_wholesale_sales(conn, date_from, date_to)
@@ -127,17 +135,20 @@ def render_sales_combined():
 
     conn = get_conn()
     try:
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
         with c1:
             date_from = st.date_input("시작일", value=None, key="fin_sales_from")
         with c2:
             date_to = st.date_input("종료일", value=None, key="fin_sales_to")
+        with c3:
+            store_code = render_store_scope(key="fin_sales_store")
 
         dfrom = str(date_from) if date_from else None
         dto = str(date_to) if date_to else None
 
-        retail_df, retail_source = get_retail_data(conn, dfrom, dto)
-        wholesale_df, wholesale_source = get_wholesale_data(conn, dfrom, dto)
+        retail_df, retail_source = get_retail_data(conn, dfrom, dto, store_code)
+        wholesale_df, wholesale_source = get_wholesale_data(conn, dfrom, dto, store_code)
+        render_scope_note(store_code)
 
         retail_sales = float(retail_df["net_sales_amount"].sum()) if "net_sales_amount" in retail_df.columns else 0
         retail_profit = float(retail_df["retail_gross_profit_krw"].sum()) if "retail_gross_profit_krw" in retail_df.columns else 0
@@ -172,11 +183,11 @@ def render_sales_combined():
             if not retail_df.empty and "sale_date" in retail_df.columns:
                 x = retail_df.copy()
                 x["월"] = monthify(x["sale_date"])
-                # 주문번호는 일자별로 재사용되는 짧은 순번이라, order_no만으로 nunique()를
-                # 구하면 같은 달 안의 다른 날짜 주문이 같은 거래로 합쳐져 과소집계된다.
-                # (판매일자, 주문번호) 조합으로 유니크 키를 만들어 집계한다.
+                # 주문번호는 일자별·매장별로 재사용되는 짧은 순번이라, order_no만으로 nunique()를
+                # 구하면 다른 날짜/매장의 주문이 같은 거래로 합쳐져 과소집계된다.
+                # (판매일자, 매장, 주문번호) 조합으로 유니크 키를 만들어 집계한다 (정본 retail_order_key).
                 if "order_no" in x.columns:
-                    x["_order_key"] = x["sale_date"].astype(str) + "_" + x["order_no"].astype(str)
+                    x["_order_key"] = retail_order_key(x)
                     count_agg = ("_order_key", "nunique")
                 else:
                     count_agg = ("sale_date", "count")
@@ -290,6 +301,7 @@ def render_sales_combined():
 
 def render_profit_loss():
     st.markdown("### 손익분석")
+    st.caption("손익분석은 지출이 매장별로 나뉘어 있지 않아 항상 전체(전 매장 + 도매) 기준입니다.")
 
     conn = get_conn()
     try:

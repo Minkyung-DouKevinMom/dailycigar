@@ -8,6 +8,7 @@ from modules.common.dbutil import get_conn, table_exists, get_table_columns, pic
 from modules.common.fmt import fmt_krw
 from modules.common.dates import month_range, prev_month
 from modules.common.sales_query import load_retail_sales, load_wholesale_sales
+from modules.common.store_scope import render_store_scope, render_scope_note, is_store_scoped
 from modules.dashboard.monthly_target import render_target_widget
 
 
@@ -111,12 +112,13 @@ def get_product_name_map(conn) -> dict:
 
     return name_map
 
-def get_retail_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
+def get_retail_month_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
     """
     소매 라인 데이터 (정본: modules.common.sales_query.load_retail_sales).
     매출은 부가세 제외, 시가 외 상품 원가/이익은 정본 로직으로 보정된 상태.
+    store_code 를 주면 그 매장만 (None = 전체).
     """
-    df = load_retail_sales(conn, date_from, date_to)
+    df = load_retail_sales(conn, date_from, date_to, store_code=store_code)
     if df.empty:
         return pd.DataFrame()
     return df.rename(columns={"retail_gross_profit_krw": "gross_profit_krw"})[
@@ -124,16 +126,20 @@ def get_retail_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
     ]
 
 
-def get_wholesale_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
-    """도매 라인 데이터 (정본: modules.common.sales_query.load_wholesale_sales)."""
+def get_wholesale_month_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    """도매 라인 데이터 (정본: modules.common.sales_query.load_wholesale_sales).
+    도매는 매장 구분이 없어 매장을 고르면(store_code) 빈 데이터를 돌려준다."""
+    if is_store_scoped(store_code):
+        return pd.DataFrame()
     df = load_wholesale_sales(conn, date_from, date_to)
     if df.empty:
         return pd.DataFrame()
     return df[["sale_date", "net_sales_amount", "total_korea_cost_krw", "gross_profit_krw"]]
 
 
-def get_expense_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
-    if not table_exists(conn, "expense_txn"):
+def get_expense_month_data(conn, date_from: str, date_to: str, store_code: str | None = None) -> pd.DataFrame:
+    # 지출은 매장 구분이 없어 매장을 고르면 제외한다 (영업이익 = 매출총이익).
+    if is_store_scoped(store_code) or not table_exists(conn, "expense_txn"):
         return pd.DataFrame()
 
     cols = get_table_columns(conn, "expense_txn")
@@ -183,12 +189,12 @@ def get_expense_month_data(conn, date_from: str, date_to: str) -> pd.DataFrame:
     return df
 
 
-def get_month_summary(conn, year: int, month: int) -> dict:
+def get_month_summary(conn, year: int, month: int, store_code: str | None = None) -> dict:
     date_from, date_to = month_range(year, month)
 
-    retail_df = get_retail_month_data(conn, date_from, date_to)
-    wholesale_df = get_wholesale_month_data(conn, date_from, date_to)
-    expense_df = get_expense_month_data(conn, date_from, date_to)
+    retail_df = get_retail_month_data(conn, date_from, date_to, store_code)
+    wholesale_df = get_wholesale_month_data(conn, date_from, date_to, store_code)
+    expense_df = get_expense_month_data(conn, date_from, date_to, store_code)
 
     retail_sales = float(retail_df["net_sales_amount"].sum()) if not retail_df.empty else 0
     wholesale_sales = float(wholesale_df["net_sales_amount"].sum()) if not wholesale_df.empty else 0
@@ -240,7 +246,9 @@ def get_earliest_sales_month(conn) -> pd.Timestamp | None:
     return pd.to_datetime(min(dates)).replace(day=1)
 
 
-def get_monthly_trend(conn, months: int = None, up_to_year: int = None, up_to_month: int = None) -> pd.DataFrame:
+def get_monthly_trend(
+    conn, months: int = None, up_to_year: int = None, up_to_month: int = None, store_code: str | None = None
+) -> pd.DataFrame:
     """
     월별 매출/손익 추이. months 를 지정하지 않으면(기본) 최초 매출월부터 up_to 월까지
     영업 시작 이후 전체 기간을 보여준다 (예전처럼 최근 12개월로 잘리지 않음).
@@ -262,7 +270,7 @@ def get_monthly_trend(conn, months: int = None, up_to_year: int = None, up_to_mo
 
     for i in range(months - 1, -1, -1):
         dt = base - pd.DateOffset(months=i)
-        summary = get_month_summary(conn, dt.year, dt.month)
+        summary = get_month_summary(conn, dt.year, dt.month, store_code)
         rows.append(
             {
                 "월": f"{dt.year}-{dt.month:02d}",
@@ -282,12 +290,12 @@ def get_monthly_trend(conn, months: int = None, up_to_year: int = None, up_to_mo
     return df
 
 
-def get_daily_trend(conn, year: int, month: int) -> pd.DataFrame:
+def get_daily_trend(conn, year: int, month: int, store_code: str | None = None) -> pd.DataFrame:
     """선택한 연/월의 일자별 매출 추이(소매+도매)를 반환. 판매가 없는 날도 0으로 채워서 반환한다."""
     date_from, date_to = month_range(year, month)
 
-    retail_df = get_retail_month_data(conn, date_from, date_to)
-    wholesale_df = get_wholesale_month_data(conn, date_from, date_to)
+    retail_df = get_retail_month_data(conn, date_from, date_to, store_code)
+    wholesale_df = get_wholesale_month_data(conn, date_from, date_to, store_code)
 
     all_days = pd.date_range(date_from, date_to, freq="D")
     daily = pd.DataFrame({"일자": all_days.strftime("%Y-%m-%d")})
@@ -395,14 +403,14 @@ def get_recent_expenses(conn, limit: int = 10) -> pd.DataFrame:
     return df
 
 
-def get_recent_sales_with_margin(conn, limit: int = 20) -> pd.DataFrame:
+def get_recent_sales_with_margin(conn, limit: int = 20, store_code: str | None = None) -> pd.DataFrame:
     """
     최근 소매 판매 내역 + 마진 (정본: modules.common.sales_query.load_retail_sales).
     - 매출은 부가세 제외, 시가 외 상품 원가/이익은 정본 로직(매입가×수량, 기프트패키지는 구성품 원가)으로 보정됨
     - '매입가' 컬럼은 개당 원가(총원가 ÷ 수량)로 표시
     """
     cols = ["sale_date", "product_code", "product_name", "qty", "unit_price", "net_sales_amount", "매입가", "마진"]
-    df = load_retail_sales(conn)
+    df = load_retail_sales(conn, store_code=store_code)
     if df.empty:
         return pd.DataFrame(columns=cols)
     df = df.sort_values("sale_date", ascending=False).head(limit).copy()
@@ -417,7 +425,9 @@ def get_recent_sales_with_margin(conn, limit: int = 20) -> pd.DataFrame:
     return df[cols]
 
 
-def get_top_products(conn, date_from: str, date_to: str, limit: int = 10, metric: str = "sales") -> pd.DataFrame:
+def get_top_products(
+    conn, date_from: str, date_to: str, limit: int = 10, metric: str = "sales", store_code: str | None = None
+) -> pd.DataFrame:
     """
     기간 내 상위 제품 (소매+도매 합산). metric: "sales"(매출) / "profit"(이익)
     정본 로더를 사용하므로 시가 외 상품 이익도 다른 화면과 동일하게 보정된 값이다.
@@ -425,14 +435,15 @@ def get_top_products(conn, date_from: str, date_to: str, limit: int = 10, metric
     metric_col_name = "metric_value"
     frames = []
 
-    retail = load_retail_sales(conn, date_from, date_to)
+    retail = load_retail_sales(conn, date_from, date_to, store_code=store_code)
     if not retail.empty:
         r = retail[["product_code", "product_name"]].copy()
         r[metric_col_name] = retail["retail_gross_profit_krw"] if metric == "profit" else retail["net_sales_amount"]
         r.loc[r["product_name"] == "", "product_name"] = r["product_code"]
         frames.append(r)
 
-    wholesale = load_wholesale_sales(conn, date_from, date_to)
+    # 도매는 매장 구분이 없어 매장 선택 시 제외
+    wholesale = pd.DataFrame() if is_store_scoped(store_code) else load_wholesale_sales(conn, date_from, date_to)
     if not wholesale.empty:
         w = wholesale[["product_code", "product_name"]].copy()
         w[metric_col_name] = wholesale["gross_profit_krw"] if metric == "profit" else wholesale["net_sales_amount"]
@@ -463,7 +474,10 @@ def render():
         current_year = today.year
         current_month = today.month
 
-        y1, y2 = st.columns([1, 1])
+        y1, y2, y3 = st.columns([1, 1, 1])
+        with y3:
+            store_code = render_store_scope(key="dashboard_store")
+        scoped = is_store_scoped(store_code)
         with y1:
             year = st.selectbox(
                 "연도",
@@ -477,9 +491,9 @@ def render():
                 index=current_month - 1,
             )
 
-        current = get_month_summary(conn, year, month)
+        current = get_month_summary(conn, year, month, store_code)
         py, pm = prev_month(year, month)
-        previous = get_month_summary(conn, py, pm)
+        previous = get_month_summary(conn, py, pm, store_code)
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric(
@@ -487,21 +501,27 @@ def render():
             fmt_krw(current["total_sales"]),
             fmt_delta_krw(current["total_sales"], previous["total_sales"]),
         )
-        c2.metric(
-            "월 지출",
-            fmt_krw(current["expense_total"]),
-            fmt_delta_krw(current["expense_total"], previous["expense_total"]),
-        )
+        if scoped:
+            c2.metric("월 지출", "—", help="지출은 매장 구분이 없어 '전체'에서만 보여줍니다.")
+        else:
+            c2.metric(
+                "월 지출",
+                fmt_krw(current["expense_total"]),
+                fmt_delta_krw(current["expense_total"], previous["expense_total"]),
+            )
         c3.metric(
             "월 매출총이익",
             fmt_krw(current["gross_profit"]),
             fmt_delta_krw(current["gross_profit"], previous["gross_profit"]),
         )
-        c4.metric(
-            "월 영업이익",
-            fmt_krw(current["operating_profit"]),
-            fmt_delta_krw(current["operating_profit"], previous["operating_profit"]),
-        )
+        if scoped:
+            c4.metric("월 영업이익", "—", help="지출이 매장별로 나뉘어 있지 않아 '전체'에서만 계산합니다.")
+        else:
+            c4.metric(
+                "월 영업이익",
+                fmt_krw(current["operating_profit"]),
+                fmt_delta_krw(current["operating_profit"], previous["operating_profit"]),
+            )
 
         inject_expense_metric_css()
 
@@ -543,17 +563,24 @@ def render():
             fmt_krw(current["retail_sales"]),
             fmt_delta_krw(current["retail_sales"], previous["retail_sales"]),
         )
-        c6.metric(
-            "도매매출",
-            fmt_krw(current["wholesale_sales"]),
-            fmt_delta_krw(current["wholesale_sales"], previous["wholesale_sales"]),
-        )
-        c7.metric(
-            "영업이익률",
-            fmt_pct(op_margin),
-            fmt_delta_pct(op_margin, prev_op_margin),
-        )
-        c8.metric("소매/도매 비중", f"{sales_mix_retail:.0f}% / {sales_mix_wholesale:.0f}%")
+        if scoped:
+            gp_margin = current["gross_profit"] / current["total_sales"] * 100 if current["total_sales"] else 0
+            prev_gp_margin = previous["gross_profit"] / previous["total_sales"] * 100 if previous["total_sales"] else 0
+            c6.metric("도매매출", "—", help="도매는 매장 구분이 없어 '전체'에서만 보여줍니다.")
+            c7.metric("매출총이익률", fmt_pct(gp_margin), fmt_delta_pct(gp_margin, prev_gp_margin))
+            c8.metric("소매/도매 비중", "—")
+        else:
+            c6.metric(
+                "도매매출",
+                fmt_krw(current["wholesale_sales"]),
+                fmt_delta_krw(current["wholesale_sales"], previous["wholesale_sales"]),
+            )
+            c7.metric(
+                "영업이익률",
+                fmt_pct(op_margin),
+                fmt_delta_pct(op_margin, prev_op_margin),
+            )
+            c8.metric("소매/도매 비중", f"{sales_mix_retail:.0f}% / {sales_mix_wholesale:.0f}%")
 
         # 물결표는 마크다운에서 취소선(~text~)으로 해석되므로 이스케이프
         st.caption(
@@ -564,9 +591,13 @@ def render():
             "※ 월 지출/영업이익은 순수 판매 성과를 보기 위해 투자비·일회성비용·물류비 지출그룹을 제외한 값입니다. "
             "전체 지출(투자비·일회성비용·물류비 포함)은 재무관리 화면에서 확인해 주세요."
         )
+        render_scope_note(store_code)
 
         st.divider()
-        render_target_widget(conn, year, month, current)
+        if scoped:
+            st.caption("월 목표는 회사 전체 기준이라 '전체'를 선택했을 때만 표시됩니다.")
+        else:
+            render_target_widget(conn, year, month, current)
         st.divider()
 
         tab1, tab2, tab3, tab4, tab5 = st.tabs(
@@ -574,11 +605,14 @@ def render():
         )
 
         with tab1:
-            trend_df = get_monthly_trend(conn, up_to_year=year, up_to_month=month)
+            trend_df = get_monthly_trend(conn, up_to_year=year, up_to_month=month, store_code=store_code)
+            if scoped and not trend_df.empty:
+                # 매장 선택 시 도매·지출·영업이익은 의미가 없으므로 뺀다
+                trend_df = trend_df[["월", "소매매출", "총매출", "매출총이익"]]
 
             if not trend_df.empty:
                 show_trend_df = trend_df.copy()
-                money_cols = ["소매매출", "도매매출", "총매출", "매출총이익", "지출", "영업이익"]
+                money_cols = [c for c in ["소매매출", "도매매출", "총매출", "매출총이익", "지출", "영업이익"] if c in trend_df.columns]
                 for col in money_cols:
                     show_trend_df[col] = show_trend_df[col].apply(fmt_krw)
 
@@ -590,7 +624,7 @@ def render():
                 )
 
                 st.markdown("###### 월별 매출 추이")
-                sales_melt = trend_df[["월", "소매매출", "도매매출", "총매출"]].melt(
+                sales_melt = trend_df[[c for c in ["월", "소매매출", "도매매출", "총매출"] if c in trend_df.columns]].melt(
                     id_vars="월", var_name="구분", value_name="금액"
                 )
                 sales_chart = (
@@ -612,7 +646,7 @@ def render():
                 st.altair_chart(sales_chart, use_container_width=True)
 
                 st.markdown("###### 월별 손익 추이")
-                profit_melt = trend_df[["월", "매출총이익", "지출", "영업이익"]].melt(
+                profit_melt = trend_df[[c for c in ["월", "매출총이익", "지출", "영업이익"] if c in trend_df.columns]].melt(
                     id_vars="월", var_name="구분", value_name="금액"
                 )
                 profit_chart = (
@@ -635,7 +669,7 @@ def render():
                 st.info("월별 추이 데이터가 없습니다.")
 
         with tab2:
-            daily_df = get_daily_trend(conn, year, month)
+            daily_df = get_daily_trend(conn, year, month, store_code)
 
             if daily_df.empty or daily_df["총매출"].sum() == 0:
                 st.info(f"{year}년 {month}월에는 매출 데이터가 없습니다.")
@@ -644,7 +678,7 @@ def render():
 
                 # 그래프에는 소매/도매 추이만 표시한다(총매출은 값이 커서 추이를 가리므로 제외,
                 # 대신 아래 표에는 참고용으로 계속 표시).
-                daily_melt = daily_df[["일", "소매매출", "도매매출"]].melt(
+                daily_melt = daily_df[["일", "소매매출"] if scoped else ["일", "소매매출", "도매매출"]].melt(
                     id_vars="일", var_name="구분", value_name="금액"
                 )
 
@@ -673,8 +707,9 @@ def render():
                 ).properties(height=340)
                 st.altair_chart(daily_chart, use_container_width=True)
 
-                show_daily_df = daily_df[["일자", "소매매출", "도매매출", "총매출"]].copy()
-                for col in ["소매매출", "도매매출", "총매출"]:
+                daily_cols = ["일자", "소매매출", "총매출"] if scoped else ["일자", "소매매출", "도매매출", "총매출"]
+                show_daily_df = daily_df[daily_cols].copy()
+                for col in daily_cols[1:]:
                     show_daily_df[col] = show_daily_df[col].apply(fmt_krw)
 
                 st.dataframe(
@@ -685,7 +720,7 @@ def render():
                 )
 
         with tab3:
-            recent_sales_df = get_recent_sales_with_margin(conn, limit=20)
+            recent_sales_df = get_recent_sales_with_margin(conn, limit=20, store_code=store_code)
 
             if recent_sales_df.empty:
                 st.info("최근 판매 내역이 없습니다.")
@@ -716,9 +751,11 @@ def render():
                 st.caption("※ 시가는 기존 마진 로직을 유지하고, 시가 외 상품만 판매금액 - (매입가 × 수량) 기준으로 계산합니다.")
 
         with tab4:
-            recent_exp_df = get_recent_expenses(conn, limit=12)
+            recent_exp_df = pd.DataFrame() if scoped else get_recent_expenses(conn, limit=12)
 
-            if recent_exp_df.empty:
+            if scoped:
+                st.info("지출은 매장 구분이 없어 '전체'를 선택했을 때만 보여줍니다.")
+            elif recent_exp_df.empty:
                 st.info("최근 지출 데이터가 없습니다.")
             else:
                 recent_exp_df = recent_exp_df.rename(
@@ -747,6 +784,7 @@ def render():
                 current["date_to"],
                 limit=10,
                 metric="sales",
+                store_code=store_code,
             )
 
             profit_top_df = get_top_products(
@@ -755,6 +793,7 @@ def render():
                 current["date_to"],
                 limit=10,
                 metric="profit",
+                store_code=store_code,
             )
 
             if sales_top_df.empty and profit_top_df.empty:
