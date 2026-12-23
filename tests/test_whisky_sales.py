@@ -103,3 +103,17 @@ def test_stock_outlook(sample):
     wdb.insert_purchase("2026-12-01", c, bottle_qty=1, unit_cost=50000)
     out = wdb.get_stock_outlook("2026-12-10").set_index("product_name")
     assert pd.isna(out.loc["C 위스키", "days_left"]) and pd.isna(out.loc["C 위스키", "days_since_sale"])
+
+
+def test_products_missing_cost(sample):
+    """매입이 없는 상품을 팔면 원가 0 상품으로 표시되고, 매입 등록 후에는 빠진다."""
+    a, _ = sample
+    c = wdb.insert_product("C 위스키", bottle_ml=700, glass_ml=30, glass_price=20000)
+    wdb.insert_stock_out("2026-12-10", c, wdb.OUT_GLASS_SALE, qty=1, amount=20000)
+    df = wdb.load_sales()
+    assert wdb.products_missing_cost(df) == ["C 위스키"]
+    assert df.loc[df["product_id"] == c, "cost_amount"].sum() == 0
+    wdb.insert_purchase("2026-12-11", c, bottle_qty=1, unit_cost=210000)  # ml당 300원
+    df = wdb.load_sales()
+    assert wdb.products_missing_cost(df) == []
+    assert df.loc[df["product_id"] == c, "cost_amount"].sum() == pytest.approx(9000)

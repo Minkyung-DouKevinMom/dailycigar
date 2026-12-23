@@ -383,6 +383,12 @@ def render_dashboard() -> None:
     _metric(k3, "매출총이익", fmt_krw(total["margin"]), f"마진율 {total['margin_rate']:.1f}%")
     _metric(k4, "손실·서비스 원가", fmt_krw(total["loss"]), "기타 출고·실사 조정 (마진에는 미포함)")
     st.caption(wdb.sales_basis_text())
+    missing = wdb.products_missing_cost(df)
+    if missing:
+        st.warning(
+            f"매입(원가)이 등록되지 않은 상품 {len(missing)}종이 판매되어 원가가 0으로 계산됐습니다 — 마진이 실제보다 크게 보입니다. "
+            "매입 메뉴에서 등록하면 지난 판매 원가도 다시 계산됩니다: " + ", ".join(missing)
+        )
 
     tab_month, tab_product, tab_loss = st.tabs(["월별 추이", "상품별", "손실·조정"])
 
