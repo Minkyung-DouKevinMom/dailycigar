@@ -131,6 +131,11 @@ def _product_form(key: str, product: dict | None = None):
             key=f"{key}_glass_price",
         )
         notes = st.text_input("비고", value=product.get("notes") or "", key=f"{key}_notes")
+        guest_item = st.checkbox(
+            "게스트 상품 (예: 게스트 바텐더 칵테일)", value=bool(product.get("guest_item") or 0), key=f"{key}_guest",
+            help="매출 전액을 게스트에게 지급해 마진 0으로 계산하고, 재료를 게스트가 가져오므로 재고를 차감하지 않습니다. "
+                 "병·잔 용량은 계산에 쓰이지 않습니다.",
+        )
         is_active = True
         if product:
             is_active = st.checkbox("판매 중", value=bool(product.get("is_active", 1)), key=f"{key}_active")
@@ -139,7 +144,7 @@ def _product_form(key: str, product: dict | None = None):
             return dict(
                 product_name=name, brand_name=brand, category=category, bottle_ml=bottle_ml,
                 glass_ml=glass_ml, bottle_price=bottle_price, glass_price=glass_price,
-                notes=notes, is_active=int(is_active),
+                notes=notes, is_active=int(is_active), guest_item=int(guest_item),
             )
     return None
 
@@ -152,6 +157,7 @@ def render_product_tab() -> None:
     else:
         view = _blank(products, ["brand_name", "category", "notes"]).assign(
             is_active=products["is_active"].map({1: "판매 중", 0: "중지"})
+            + products["guest_item"].fillna(0).astype(int).map({1: " · 게스트", 0: ""})
         )[[
             "product_name", "brand_name", "category", "bottle_ml", "glass_ml",
             "bottle_price", "glass_price", "is_active", "notes",
@@ -205,6 +211,7 @@ def render_product_tab() -> None:
 # =========================================================
 def render_purchase_tab() -> None:
     products = wdb.get_products(active_only=True)
+    products = products[products["guest_item"].fillna(0).astype(int) == 0]
     if products.empty:
         st.info("먼저 '기준정보' 메뉴에서 위스키를 등록해 주세요.")
         return
@@ -313,10 +320,13 @@ def render_stock_out_tab() -> None:
     )
 
     per_ml = float(product["bottle_ml"] if by_bottle else product["glass_ml"])
-    st.caption(
-        f"재고에서 {per_ml * qty:,.0f}ml 차감 "
-        f"(현재 재고: {wdb.format_stock(wdb.get_stock_ml(int(product['id'])), product['bottle_ml'])})"
-    )
+    if int(product.get("guest_item") or 0):
+        st.caption("게스트 상품 — 재고 차감 없음, 매출 전액 게스트 지급(마진 0)")
+    else:
+        st.caption(
+            f"재고에서 {per_ml * qty:,.0f}ml 차감 "
+            f"(현재 재고: {wdb.format_stock(wdb.get_stock_ml(int(product['id'])), product['bottle_ml'])})"
+        )
     if st.button("등록", type="primary", key="whisky_out_submit"):
         try:
             final_amount = 0.0 if not is_sale else (list_price * qty if amount is None else amount)
