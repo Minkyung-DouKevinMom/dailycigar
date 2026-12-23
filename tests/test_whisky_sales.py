@@ -117,3 +117,38 @@ def test_products_missing_cost(sample):
     df = wdb.load_sales()
     assert wdb.products_missing_cost(df) == []
     assert df.loc[df["product_id"] == c, "cost_amount"].sum() == pytest.approx(9000)
+
+
+def test_guest_item_zero_margin_no_stock(sample):
+    """게스트 상품(게스트 바텐더 칵테일): 매출은 잡히고 원가 = 매출(마진 0), 재고 차감·재고 목록·원가 경고 없음."""
+    a, _ = sample
+    before = wdb.summarize_sales(wdb.load_sales())
+    g = wdb.insert_product("게스트 칵테일", category="게스트 칵테일", glass_price=14000, guest_item=1)
+    wdb.insert_stock_out("2026-12-24", g, wdb.OUT_GLASS_SALE, qty=3, amount=42000)
+    df = wdb.load_sales()
+    after = wdb.summarize_sales(df)
+    assert after["sales"] - before["sales"] == pytest.approx(42000)
+    assert after["cost"] - before["cost"] == pytest.approx(42000)
+    assert after["margin"] == pytest.approx(before["margin"])
+    assert wdb.products_missing_cost(df) == []
+    assert g not in set(wdb.get_stock()["product_id"])
+    assert wdb.get_stock_outs().iloc[0]["total_ml"] == 0
+    # 수정할 때 guest_item 을 생략하면 그대로 유지
+    p = wdb.get_product(g)
+    wdb.update_product(g, p["product_name"], "", p["category"], 700, 30, 0, 15000, 1, "")
+    assert int(wdb.get_product(g)["guest_item"]) == 1
+
+
+def test_guest_item_column_added_to_old_db(tmp_path, monkeypatch):
+    """guest_item 컬럼이 없던 예전 whisky.db 도 열 때 컬럼이 추가되고 기존 상품은 0."""
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("""CREATE TABLE whisky_product (id INTEGER PRIMARY KEY AUTOINCREMENT, product_name TEXT NOT NULL UNIQUE,
+        brand_name TEXT, category TEXT, bottle_ml REAL NOT NULL DEFAULT 700, glass_ml REAL NOT NULL DEFAULT 30,
+        bottle_price REAL NOT NULL DEFAULT 0, glass_price REAL NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1,
+        notes TEXT, created_at TEXT, updated_at TEXT)""")
+    conn.execute("INSERT INTO whisky_product (product_name) VALUES ('옛 위스키')")
+    conn.commit(); conn.close()
+    monkeypatch.setenv("WHISKY_DB_PATH", str(path))
+    assert wdb.get_products()["guest_item"].tolist() == [0]

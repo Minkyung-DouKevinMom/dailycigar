@@ -20,6 +20,10 @@ DB 경로 우선순위:
   과거 재고가 바뀌지 않는다.
 - 화면의 '미개봉 N병 + 개봉 X ml' 은 총 잔량을 병 용량으로 나눈 값이다
   (개봉한 병은 한 번에 한 병이라고 본다).
+
+게스트 상품(guest_item = 1, 예: 게스트 바텐더 칵테일):
+- 매출은 노벤타 POS 결제금액 그대로 잡되, 매출 전액을 게스트에게 지급하므로 원가 = 매출 → 마진 0.
+- 재료를 게스트가 가져오므로 재고(ml)를 차감하지 않고, 재고·매입·실사 대상에서 뺀다.
 """
 from __future__ import annotations
 
@@ -56,6 +60,7 @@ CREATE TABLE IF NOT EXISTS whisky_product (
     bottle_price  REAL NOT NULL DEFAULT 0,
     glass_price   REAL NOT NULL DEFAULT 0,
     is_active     INTEGER NOT NULL DEFAULT 1,
+    guest_item    INTEGER NOT NULL DEFAULT 0,
     notes         TEXT,
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP,
     updated_at    TEXT DEFAULT CURRENT_TIMESTAMP
@@ -103,7 +108,16 @@ def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(get_db_path(), check_same_thread=False)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """예전 whisky.db 에 없는 컬럼 추가 (기존 데이터는 그대로)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(whisky_product)")}
+    if "guest_item" not in cols:
+        conn.execute("ALTER TABLE whisky_product ADD COLUMN guest_item INTEGER NOT NULL DEFAULT 0")
+        conn.commit()
 
 
 def _query(sql: str, params=()) -> pd.DataFrame:
@@ -193,17 +207,18 @@ def insert_product(
     bottle_price: float = 0,
     glass_price: float = 0,
     notes: str = "",
+    guest_item: int = 0,
 ) -> int:
     _validate_product(product_name, bottle_ml, glass_ml)
     try:
         return _execute(
             """
             INSERT INTO whisky_product
-                (product_name, brand_name, category, bottle_ml, glass_ml, bottle_price, glass_price, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (product_name, brand_name, category, bottle_ml, glass_ml, bottle_price, glass_price, notes, guest_item)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [_clean(product_name), _clean(brand_name), _clean(category), float(bottle_ml), float(glass_ml),
-             float(bottle_price or 0), float(glass_price or 0), _clean(notes)],
+             float(bottle_price or 0), float(glass_price or 0), _clean(notes), int(bool(guest_item))],
         )
     except sqlite3.IntegrityError:
         raise ValueError(f"이미 등록된 상품명입니다: {product_name}")
@@ -220,19 +235,24 @@ def update_product(
     glass_price: float,
     is_active: int,
     notes: str,
+    guest_item: Optional[int] = None,
 ) -> None:
+    """guest_item 을 생략(None)하면 기존 값을 유지한다."""
     _validate_product(product_name, bottle_ml, glass_ml)
+    if guest_item is None:
+        guest_item = int(get_product(product_id).get("guest_item") or 0)
     try:
         _execute(
             """
             UPDATE whisky_product
             SET product_name = ?, brand_name = ?, category = ?, bottle_ml = ?, glass_ml = ?,
-                bottle_price = ?, glass_price = ?, is_active = ?, notes = ?,
+                bottle_price = ?, glass_price = ?, is_active = ?, notes = ?, guest_item = ?,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             [_clean(product_name), _clean(brand_name), _clean(category), float(bottle_ml), float(glass_ml),
-             float(bottle_price or 0), float(glass_price or 0), int(is_active), _clean(notes), int(product_id)],
+             float(bottle_price or 0), float(glass_price or 0), int(is_active), _clean(notes),
+             int(bool(guest_item)), int(product_id)],
         )
     except sqlite3.IntegrityError:
         raise ValueError(f"이미 등록된 상품명입니다: {product_name}")
@@ -308,6 +328,8 @@ def insert_stock_out(
     product = get_product(product_id)
     by_bottle = out_type == OUT_BOTTLE_SALE or (out_type == OUT_ETC and unit == "bottle")
     per_ml = float(product["bottle_ml"] if by_bottle else product["glass_ml"])
+    if int(product.get("guest_item") or 0):
+        per_ml = 0.0  # 게스트 상품: 재료를 게스트가 가져오므로 재고 차감 없음
     return _execute(
         """
         INSERT INTO whisky_stock_out
@@ -366,6 +388,7 @@ def get_stock(active_only: bool = False) -> pd.DataFrame:
         LEFT JOIN (
             SELECT product_id, SUM(total_ml) AS out_ml FROM whisky_stock_out GROUP BY product_id
         ) o ON o.product_id = p.id
+        WHERE COALESCE(p.guest_item, 0) = 0
         ORDER BY p.product_name
         """
     )
@@ -454,8 +477,9 @@ SALES_VAT_RATE = 0.0  # 간이과세자: 0.0 / 일반과세자: 0.1
 def sales_basis_text() -> str:
     """화면에 보여줄 매출 기준 문구."""
     if SALES_VAT_RATE:
-        return "매출은 판매금액(결제금액)에서 부가세를 뺀 금액입니다."
-    return "매출은 판매금액(결제금액) 그대로입니다 (간이과세자 기준, 부가세를 따로 빼지 않음)."
+        return "매출은 판매금액(결제금액)에서 부가세를 뺀 금액입니다. 게스트 상품은 매출 전액을 게스트에게 지급해 마진 0으로 계산합니다."
+    return ("매출은 판매금액(결제금액) 그대로입니다 (간이과세자 기준, 부가세를 따로 빼지 않음). "
+            "게스트 상품(예: 게스트 바텐더 칵테일)은 매출 전액을 게스트에게 지급해 마진 0으로 계산합니다.")
 
 
 def purchase_cost_basis_text() -> str:
@@ -497,7 +521,7 @@ def load_sales(date_from: Optional[str] = None, date_to: Optional[str] = None) -
     """
     sql = """
         SELECT o.id, o.out_date, o.product_id, p.product_name, p.brand_name, o.out_type,
-               o.qty, o.total_ml, o.amount
+               o.qty, o.total_ml, o.amount, COALESCE(p.guest_item, 0) AS guest_item
         FROM whisky_stock_out o
         JOIN whisky_product p ON p.id = o.product_id
         WHERE 1 = 1
@@ -528,6 +552,9 @@ def load_sales(date_from: Optional[str] = None, date_to: Optional[str] = None) -
 
     df["sales_amount"] = (df["amount"] / (1 + SALES_VAT_RATE)).where(is_sale, 0.0)
     df["cost_amount"] = row_cost.where(is_sale, 0.0)
+    # 게스트 상품: 매출 전액을 게스트에게 지급 → 원가 = 매출, 마진 0
+    is_guest = df["guest_item"].astype(int) == 1
+    df.loc[is_guest, "cost_amount"] = df.loc[is_guest, "sales_amount"]
     df["margin_amount"] = df["sales_amount"] - df["cost_amount"]
     df["loss_amount"] = row_cost.where(~is_sale, 0.0)
     return df[SALES_COLUMNS].reset_index(drop=True)
@@ -539,6 +566,8 @@ def products_missing_cost(df: pd.DataFrame) -> list:
         return []
     cost_map = get_cost_per_ml()
     sale = df[df["sales_type"] != ""]
+    guest_ids = set(get_products().query("guest_item == 1")["id"].astype(int))
+    sale = sale[~sale["product_id"].astype(int).isin(guest_ids)]
     missing = sale[sale["product_id"].map(lambda pid: cost_map.get(int(pid), 0.0) <= 0)]
     return sorted(missing["product_name"].unique().tolist())
 
