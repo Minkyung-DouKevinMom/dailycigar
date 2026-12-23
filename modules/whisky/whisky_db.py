@@ -533,6 +533,16 @@ def load_sales(date_from: Optional[str] = None, date_to: Optional[str] = None) -
     return df[SALES_COLUMNS].reset_index(drop=True)
 
 
+def products_missing_cost(df: pd.DataFrame) -> list:
+    """load_sales 결과 중 매입(원가) 이력이 없어 원가 0으로 계산된 판매 상품명 목록. 매입을 등록하면 지난 판매 원가도 다시 계산된다."""
+    if df.empty:
+        return []
+    cost_map = get_cost_per_ml()
+    sale = df[df["sales_type"] != ""]
+    missing = sale[sale["product_id"].map(lambda pid: cost_map.get(int(pid), 0.0) <= 0)]
+    return sorted(missing["product_name"].unique().tolist())
+
+
 def summarize_sales(df: pd.DataFrame) -> dict:
     """load_sales 결과 요약. 매출/원가/마진/마진율, 잔·병별 매출·마진·수량, 손실 원가."""
     def _sum(mask, col):

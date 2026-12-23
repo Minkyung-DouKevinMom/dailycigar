@@ -238,6 +238,41 @@ def is_duplicate_row(conn: sqlite3.Connection, row: pd.Series) -> bool:
     return cur.fetchone() is not None
 
 
+def other_store_duplicates(conn: sqlite3.Connection, df: pd.DataFrame, store_code: str) -> dict:
+    """
+    업로드할 행 중 '다른 매장'에 똑같은 판매(주문번호·상품·일시·수량·금액)가 이미 있는 건수 {매장: 건수}.
+    매장 선택을 잘못해 같은 POS 파일을 다른 매장으로 올리는 실수를 막는 용도.
+    """
+    counts: dict = {}
+    sql = """
+        SELECT store_code
+          FROM retail_sales
+         WHERE order_no = ?
+           AND COALESCE(product_code_raw, '') = ?
+           AND COALESCE(sale_datetime, '') = ?
+           AND COALESCE(qty, 0) = ?
+           AND COALESCE(net_sales_amount, 0) = ?
+           AND store_code <> ?
+         LIMIT 1
+    """
+    cur = conn.cursor()
+    for _, row in df.iterrows():
+        if pd.isna(row["sale_datetime"]):
+            continue
+        cur.execute(sql, (
+            safe_str(row["order_no"]),
+            safe_str(row["product_code_raw"]),
+            row["sale_datetime"].strftime("%Y-%m-%d %H:%M:%S"),
+            safe_float(row["qty"]),
+            safe_float(row["net_sales_amount"]),
+            store_code,
+        ))
+        hit = cur.fetchone()
+        if hit:
+            counts[hit[0]] = counts.get(hit[0], 0) + 1
+    return counts
+
+
 def delete_existing_period_data(
     conn: sqlite3.Connection, start_date: str, end_date: str, store_code: str = db.STORE_DEFAULT
 ) -> int:
@@ -1237,6 +1272,16 @@ def render():
             )
             unmapped_count = validation["상품코드 미매핑"]
             can_upload = required_fail_count == 0 and unmapped_count == 0
+
+            other_dups = other_store_duplicates(conn, df, store_code)
+            if other_dups:
+                where = ", ".join(f"{k} {v:,}건" for k, v in other_dups.items())
+                st.error(
+                    f"이 파일의 판매가 이미 다른 매장에 올라가 있습니다 ({where}). "
+                    f"매장 선택({store_code})이 맞는지 확인하세요."
+                )
+                if not st.checkbox(f"확인했습니다. {store_code} 매장으로 업로드합니다.", key="retail_upload_store_confirm"):
+                    can_upload = False
 
             if not can_upload:
                 reasons = []
