@@ -65,6 +65,19 @@ PRODUCT_NAME_ALIASES = {
 }
 
 
+# POS 카테고리명 통일: 영통점 POS 는 한글('시가', '사이드'), 망포점은 영문('CIGAR', 'SIDE').
+# 재고 차감·재고 소진 예측은 category = 'CIGAR' 인 소매 판매만 세므로 반드시 같은 값으로 저장한다.
+CATEGORY_ALIASES = {
+    "시가": "CIGAR",
+    "사이드": "SIDE",
+}
+
+
+def normalize_category(value) -> str:
+    raw = safe_str(value)
+    return CATEGORY_ALIASES.get(raw, raw)
+
+
 def apply_product_name_alias(value) -> str:
     raw = safe_str(value)
     return PRODUCT_NAME_ALIASES.get(raw, raw)
@@ -135,7 +148,7 @@ def clean_item_df(df_item: pd.DataFrame) -> pd.DataFrame:
     df["order_channel"] = df["주문채널"].apply(safe_str)
     df["product_code_raw"] = [pos_item_code(c, n) for c, n in zip(df["상품코드"], df["상품명"])]
     df["product_code"] = df["product_code_raw"].apply(normalize_product_code)
-    df["category"] = df["카테고리"].apply(safe_str)
+    df["category"] = df["카테고리"].apply(normalize_category)
     df["option_name"] = df["옵션"].apply(safe_str)
     df["product_discount_name"] = df["상품할인"].apply(safe_str) if "상품할인" in df.columns else ""
     df["order_discount_name"] = df["주문할인"].apply(safe_str) if "주문할인" in df.columns else ""
