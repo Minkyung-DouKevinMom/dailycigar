@@ -39,3 +39,16 @@ def test_net_sales_column_alias(col):
 )
 def test_pos_item_code_prefers_code_column(pos_code, pos_name, expected):
     assert ru.pos_item_code(pos_code, pos_name) == expected
+
+
+@pytest.mark.parametrize("pos_category, expected", [
+    ("시가", "CIGAR"),      # 영통점 POS
+    ("CIGAR", "CIGAR"),     # 망포점 POS
+    ("사이드", "SIDE"),
+    ("SIDE", "SIDE"),
+    ("음료", "음료"),
+    ("핑거푸드", "핑거푸드"),
+])
+def test_category_normalized_for_stock(pos_category, expected):
+    """재고 차감은 category = 'CIGAR' 만 세므로 매장별 POS 카테고리명을 통일한다."""
+    assert ru.normalize_category(pos_category) == expected
