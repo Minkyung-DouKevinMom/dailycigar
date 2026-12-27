@@ -136,6 +136,12 @@ def _product_form(key: str, product: dict | None = None):
             help="매출 전액을 게스트에게 지급해 마진 0으로 계산하고, 재료를 게스트가 가져오므로 재고를 차감하지 않습니다. "
                  "병·잔 용량은 계산에 쓰이지 않습니다.",
         )
+        menu_cost = st.number_input(
+            "1개당 원가 (고정 원가 메뉴만, 예: 핑거푸드)", min_value=0.0, step=500.0,
+            value=float(product.get("menu_cost") or 0), key=f"{key}_menu_cost",
+            help="0보다 크면 원가 = 수량 × 1개당 원가로 계산하고, ml 재고는 차감하지 않습니다 "
+                 "(재고·매입·실사 목록에서 빠짐). 위스키처럼 매입으로 원가를 잡는 상품은 0으로 둡니다.",
+        )
         is_active = True
         if product:
             is_active = st.checkbox("판매 중", value=bool(product.get("is_active", 1)), key=f"{key}_active")
@@ -145,6 +151,7 @@ def _product_form(key: str, product: dict | None = None):
                 product_name=name, brand_name=brand, category=category, bottle_ml=bottle_ml,
                 glass_ml=glass_ml, bottle_price=bottle_price, glass_price=glass_price,
                 notes=notes, is_active=int(is_active), guest_item=int(guest_item),
+                menu_cost=float(menu_cost),
             )
     return None
 
@@ -158,6 +165,7 @@ def render_product_tab() -> None:
         view = _blank(products, ["brand_name", "category", "notes"]).assign(
             is_active=products["is_active"].map({1: "판매 중", 0: "중지"})
             + products["guest_item"].fillna(0).astype(int).map({1: " · 게스트", 0: ""})
+            + products["menu_cost"].fillna(0).astype(float).map(lambda c: f" · 원가 {c:,.0f}" if c > 0 else "")
         )[[
             "product_name", "brand_name", "category", "bottle_ml", "glass_ml",
             "bottle_price", "glass_price", "is_active", "notes",
@@ -211,7 +219,9 @@ def render_product_tab() -> None:
 # =========================================================
 def render_purchase_tab() -> None:
     products = wdb.get_products(active_only=True)
-    products = products[products["guest_item"].fillna(0).astype(int) == 0]
+    products = products[  # 게스트 상품·고정 원가 메뉴는 매입 대상이 아님
+        (products["guest_item"].fillna(0).astype(int) == 0) & (products["menu_cost"].fillna(0).astype(float) == 0)
+    ]
     if products.empty:
         st.info("먼저 '기준정보' 메뉴에서 위스키를 등록해 주세요.")
         return
@@ -322,6 +332,8 @@ def render_stock_out_tab() -> None:
     per_ml = float(product["bottle_ml"] if by_bottle else product["glass_ml"])
     if int(product.get("guest_item") or 0):
         st.caption("게스트 상품 — 재고 차감 없음, 매출 전액 게스트 지급(마진 0)")
+    elif float(product.get("menu_cost") or 0) > 0:
+        st.caption(f"고정 원가 메뉴 — 재고 차감 없음, 원가 {float(product['menu_cost']) * qty:,.0f}원 (1개당 {float(product['menu_cost']):,.0f}원)")
     else:
         st.caption(
             f"재고에서 {per_ml * qty:,.0f}ml 차감 "
