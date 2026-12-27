@@ -152,3 +152,30 @@ def test_guest_item_column_added_to_old_db(tmp_path, monkeypatch):
     conn.commit(); conn.close()
     monkeypatch.setenv("WHISKY_DB_PATH", str(path))
     assert wdb.get_products()["guest_item"].tolist() == [0]
+    assert wdb.get_products()["menu_cost"].tolist() == [0]
+
+
+def test_menu_cost_fixed_cost_no_stock(sample):
+    """고정 원가 메뉴(핑거푸드): 원가 = 수량 × 1개당 원가, 재고 차감·재고 목록·원가 경고 없음, 서비스는 손실 원가."""
+    before = wdb.summarize_sales(wdb.load_sales())
+    f = wdb.insert_product("갈릭포테이토", category="핑거푸드", glass_price=11000, menu_cost=5500)
+    wdb.insert_stock_out("2026-12-27", f, wdb.OUT_GLASS_SALE, qty=2, amount=22000)
+    wdb.insert_stock_out("2026-12-27", f, wdb.OUT_ETC, qty=1, notes="서비스")
+    df = wdb.load_sales()
+    after = wdb.summarize_sales(df)
+    assert after["sales"] - before["sales"] == pytest.approx(22000)
+    assert after["cost"] - before["cost"] == pytest.approx(11000)
+    assert after["margin"] - before["margin"] == pytest.approx(11000)
+    assert after["loss"] - before["loss"] == pytest.approx(5500)
+    assert wdb.products_missing_cost(df) == []
+    assert f not in set(wdb.get_stock()["product_id"])
+    assert (wdb.get_stock_outs().query("product_name == '갈릭포테이토'")["total_ml"] == 0).all()
+    # 수정할 때 menu_cost 를 생략하면 그대로 유지, 값을 주면 바뀐 원가로 다시 계산
+    p = wdb.get_product(f)
+    wdb.update_product(f, p["product_name"], "", p["category"], 700, 30, 0, 11000, 1, "")
+    assert float(wdb.get_product(f)["menu_cost"]) == 5500
+    wdb.update_product(f, p["product_name"], "", p["category"], 700, 30, 0, 11000, 1, "", menu_cost=6000)
+    row = wdb.summarize_by_product(wdb.load_sales()).set_index("product_name").loc["갈릭포테이토"]
+    assert row["cost"] == pytest.approx(12000) and row["loss"] == pytest.approx(6000)
+    with pytest.raises(ValueError):
+        wdb.insert_product("마이너스", menu_cost=-1)
