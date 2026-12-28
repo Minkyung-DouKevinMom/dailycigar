@@ -605,6 +605,8 @@ def products_missing_cost(df: pd.DataFrame) -> list:
     products = get_products()
     non_stock_ids = {int(r["id"]) for _, r in products.iterrows() if is_non_stock(r.to_dict())}
     sale = sale[~sale["product_id"].astype(int).isin(non_stock_ids)]
+    if sale.empty:  # 게스트 상품·고정 원가 메뉴만 팔린 기간
+        return []
     missing = sale[sale["product_id"].map(lambda pid: cost_map.get(int(pid), 0.0) <= 0)]
     return sorted(missing["product_name"].unique().tolist())
 
