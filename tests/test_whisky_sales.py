@@ -179,3 +179,12 @@ def test_menu_cost_fixed_cost_no_stock(sample):
     assert row["cost"] == pytest.approx(12000) and row["loss"] == pytest.approx(6000)
     with pytest.raises(ValueError):
         wdb.insert_product("마이너스", menu_cost=-1)
+
+
+def test_products_missing_cost_only_non_stock_sales(sample):
+    """조회 기간에 게스트 상품·고정 원가 메뉴만 팔렸어도 원가 미등록 확인이 오류 없이 빈 목록."""
+    g = wdb.insert_product("게스트 칵테일", glass_price=14000, guest_item=1)
+    f = wdb.insert_product("솔티포테이토", glass_price=10000, menu_cost=5000)
+    wdb.insert_stock_out("2026-12-27", g, wdb.OUT_GLASS_SALE, qty=1, amount=14000)
+    wdb.insert_stock_out("2026-12-27", f, wdb.OUT_GLASS_SALE, qty=1, amount=10000)
+    assert wdb.products_missing_cost(wdb.load_sales("2026-12-27", "2026-12-27")) == []
