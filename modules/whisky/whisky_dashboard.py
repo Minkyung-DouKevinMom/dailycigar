@@ -339,6 +339,13 @@ def render_home() -> None:
         f"상품 {len(stock)}개 · 미개봉 {int(stock['full_bottles'].sum()) if not stock.empty else 0}병 (평균 매입가 기준)",
     )
 
+    cur_exp = wdb.get_expenses(last_30_start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"))
+    cur_op = wdb.summarize_operating(cur_df, cur_exp)
+    st.caption(
+        f"최근 30일 지출 {fmt_krw(cur_op['expense'])}  ·  손실·서비스 원가 {fmt_krw(cur_op['loss'])}  ·  "
+        f"**영업이익 {fmt_krw(cur_op['operating_profit'])}** (매출총이익 − 손실 − 지출)"
+    )
+
     st.divider()
     left, right = st.columns([2, 1])
     with left:
@@ -382,6 +389,12 @@ def render_dashboard() -> None:
     _metric(k2, "매출원가", fmt_krw(total["cost"]), "차감 용량 × ml당 평균 매입가")
     _metric(k3, "매출총이익", fmt_krw(total["margin"]), f"마진율 {total['margin_rate']:.1f}%")
     _metric(k4, "손실·서비스 원가", fmt_krw(total["loss"]), "기타 출고·실사 조정 (마진에는 미포함)")
+    expenses = wdb.get_expenses(str(date_from), str(date_to))
+    op = wdb.summarize_operating(df, expenses)
+    k5, k6, _, _ = st.columns(4)
+    _metric(k5, "지출", fmt_krw(op["expense"]), "지출관리 메뉴에서 등록 (부가세 포함 실지급액)")
+    _metric(k6, "영업이익", fmt_krw(op["operating_profit"]),
+            f"영업이익률 {op['operating_rate']:.1f}%  ·  매출총이익 − 손실 − 지출")
     st.caption(wdb.sales_basis_text())
     missing = wdb.products_missing_cost(df)
     if missing:
@@ -398,15 +411,18 @@ def render_dashboard() -> None:
         by_month = wdb.summarize_by_month(df)
         if not by_month.empty:
             st.markdown("###### 월별 손익")
+            op_month = wdb.summarize_operating_by_month(df, expenses)[["month", "expense", "operating_profit"]]
+            by_month = by_month.merge(op_month, on="month", how="outer").fillna(0).sort_values("month")
             st.dataframe(
                 by_month.rename(columns={
                     "month": "월", "glass_sales": "잔 매출", "bottle_sales": "병 매출", "sales": "매출",
                     "cost": "매출원가", "margin": "매출총이익", "margin_rate": "마진율(%)", "loss": "손실·서비스 원가",
+                    "expense": "지출", "operating_profit": "영업이익",
                 }),
                 use_container_width=True, hide_index=True,
                 column_config={
                     **{c: st.column_config.NumberColumn(format="₩ %,d")
-                       for c in ["잔 매출", "병 매출", "매출", "매출원가", "매출총이익", "손실·서비스 원가"]},
+                       for c in ["잔 매출", "병 매출", "매출", "매출원가", "매출총이익", "손실·서비스 원가", "지출", "영업이익"]},
                     "마진율(%)": st.column_config.NumberColumn(format="%.1f"),
                 },
             )
