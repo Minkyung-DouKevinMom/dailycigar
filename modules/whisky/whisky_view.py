@@ -473,3 +473,70 @@ def render_stock_page() -> None:
         render_stock_tab()
     with tab_take:
         render_stocktake_tab()
+
+
+# =========================================================
+# 지출
+# =========================================================
+def render_expense_page() -> None:
+    """지출관리: 노벤타 운영비 등록·조회·삭제. 데일리시가 지출과 섞지 않고 whisky.db 에만 저장한다."""
+    _show_flash()
+    st.caption(
+        "노벤타(개인사업자) 지출입니다. 데일리시가 지출과 따로 whisky.db 에 저장됩니다. "
+        "금액은 실제 낸 금액(부가세 포함)으로 입력합니다. 영업이익 = 매출총이익 − 손실·서비스 원가 − 지출."
+    )
+    nonce = st.session_state.get("whisky_exp_nonce", 0)
+    with st.container(border=True):
+        st.markdown("#### 지출 등록")
+        c1, c2, c3 = st.columns(3)
+        exp_date = c1.date_input("지출일", value=date.today(), key=f"whisky_exp_date_{nonce}")
+        category = c2.selectbox(
+            "항목", wdb.EXPENSE_CATEGORIES, index=None, placeholder="항목 선택 또는 직접 입력",
+            accept_new_options=True, key=f"whisky_exp_cat_{nonce}",
+        )
+        amount = c3.number_input("금액", min_value=0.0, step=10000.0, value=None, key=f"whisky_exp_amount_{nonce}")
+        c4, c5 = st.columns(2)
+        vendor = c4.text_input("거래처", key=f"whisky_exp_vendor_{nonce}")
+        notes = c5.text_input("비고", key=f"whisky_exp_notes_{nonce}")
+        if st.button("등록", type="primary", key="whisky_exp_submit"):
+            try:
+                wdb.insert_expense(str(exp_date), category or "", amount or 0, vendor, notes)
+                _flash(f"지출을 등록했습니다: {exp_date} {category} {fmt_krw(amount or 0)}")
+                st.session_state["whisky_exp_nonce"] = nonce + 1
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+
+    st.markdown("#### 지출 내역")
+    expenses = wdb.get_expenses()
+    if expenses.empty:
+        st.caption("등록된 지출이 없습니다.")
+        return
+    by_month = (expenses.assign(month=pd.to_datetime(expenses["expense_date"]).dt.strftime("%Y-%m"))
+                .pivot_table(index="month", columns="category", values="amount", aggfunc="sum", fill_value=0))
+    by_month["합계"] = by_month.sum(axis=1)
+    st.markdown("###### 월별 항목 합계")
+    st.dataframe(
+        by_month.sort_index(ascending=False).reset_index().rename(columns={"month": "월"}),
+        use_container_width=True, hide_index=True,
+        column_config={c: st.column_config.NumberColumn(format="₩ %,d") for c in by_month.columns},
+    )
+    st.markdown("###### 상세")
+    st.dataframe(
+        _blank(expenses, ["vendor_name", "notes"]).rename(columns={
+            "id": "번호", "expense_date": "지출일", "category": "항목", "amount": "금액",
+            "vendor_name": "거래처", "notes": "비고",
+        }),
+        use_container_width=True, hide_index=True,
+        column_config={"금액": st.column_config.NumberColumn(format="₩ %,d")},
+    )
+    with st.expander("지출 삭제"):
+        labels = {
+            f"{r['id']}번 · {r['expense_date']} · {r['category']} · {fmt_krw(r['amount'])}": int(r["id"])
+            for _, r in expenses.iterrows()
+        }
+        selected = st.selectbox("삭제할 지출", list(labels.keys()), key="whisky_exp_delete_select")
+        if st.button("선택한 지출 삭제", key="whisky_exp_delete"):
+            wdb.delete_expense(labels[selected])
+            _flash(f"지출을 삭제했습니다: {selected}")
+            st.rerun()

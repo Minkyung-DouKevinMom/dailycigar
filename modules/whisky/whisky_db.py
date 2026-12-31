@@ -28,6 +28,11 @@ DB 경로 우선순위:
 고정 원가 메뉴(menu_cost > 0, 예: 핑거푸드):
 - 원가 = 수량 × menu_cost(1개당 원가), 마진 = 매출 − 원가. 서비스 등 기타 출고는 같은 원가를 손실로 잡는다.
 - ml 재고로 관리하지 않으므로 재고(ml)를 차감하지 않고, 재고·매입·실사 대상에서 뺀다.
+
+지출(whisky_expense):
+- 노벤타 사업자의 운영비(임대료·인건비·관리비 등). 데일리시가 지출(cigar.db expense_txn)과 섞지 않는다.
+- 금액은 실제 지급액(간이과세자라 부가세 포함).
+- 영업이익 = 매출총이익 − 손실·서비스 원가 − 지출 (summarize_operating / summarize_operating_by_month).
 """
 from __future__ import annotations
 
@@ -98,6 +103,17 @@ CREATE TABLE IF NOT EXISTS whisky_stock_out (
     created_at       TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS whisky_expense (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_date  TEXT NOT NULL,
+    category      TEXT NOT NULL,
+    amount        REAL NOT NULL,
+    vendor_name   TEXT,
+    notes         TEXT,
+    created_at    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_whisky_expense_date ON whisky_expense(expense_date);
 CREATE INDEX IF NOT EXISTS idx_whisky_purchase_product ON whisky_purchase(product_id);
 CREATE INDEX IF NOT EXISTS idx_whisky_stock_out_product ON whisky_stock_out(product_id, out_date);
 """
@@ -701,3 +717,73 @@ def get_stock_outlook(today, lookback_days: int = 30) -> pd.DataFrame:
     out["last_sale_date"] = pd.to_datetime(out["product_id"].map(last), errors="coerce")
     out["days_since_sale"] = (today - out["last_sale_date"]).dt.days
     return out[cols].reset_index(drop=True)
+
+
+
+# =========================================================
+# 지출 / 영업이익 (정본)
+# =========================================================
+EXPENSE_CATEGORIES = ["임대료", "관리비", "인건비", "식자재·소모품", "카드·POS 수수료", "세금과공과", "기타"]
+EXPENSE_COLUMNS = ["id", "expense_date", "category", "amount", "vendor_name", "notes"]
+
+
+def insert_expense(expense_date: str, category: str, amount: float, vendor_name: str = "", notes: str = "") -> int:
+    """지출 등록. 금액은 실제 지급액(부가세 포함)."""
+    if not _clean(category):
+        raise ValueError("지출 항목을 입력해 주세요.")
+    if float(amount or 0) <= 0:
+        raise ValueError("지출 금액은 0보다 커야 합니다.")
+    date_text = pd.Timestamp(expense_date).strftime("%Y-%m-%d")
+    return _execute(
+        "INSERT INTO whisky_expense (expense_date, category, amount, vendor_name, notes) VALUES (?, ?, ?, ?, ?)",
+        [date_text, _clean(category), float(amount), _clean(vendor_name), _clean(notes)],
+    )
+
+
+def delete_expense(expense_id: int) -> None:
+    _execute("DELETE FROM whisky_expense WHERE id = ?", [int(expense_id)])
+
+
+def get_expenses(date_from: Optional[str] = None, date_to: Optional[str] = None) -> pd.DataFrame:
+    """기간 지출 목록 (최근 날짜 순)."""
+    sql = f"SELECT {', '.join(EXPENSE_COLUMNS)} FROM whisky_expense WHERE 1 = 1"
+    params = []
+    if date_from:
+        sql += " AND expense_date >= ?"
+        params.append(str(date_from))
+    if date_to:
+        sql += " AND expense_date <= ?"
+        params.append(str(date_to))
+    df = _query(sql + " ORDER BY expense_date DESC, id DESC", params)
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0).astype(float)
+    return df
+
+
+def summarize_operating(sales_df: pd.DataFrame, expense_df: pd.DataFrame) -> dict:
+    """영업이익 요약: 매출총이익 − 손실·서비스 원가 − 지출."""
+    s = summarize_sales(sales_df)
+    expense = float(expense_df["amount"].sum()) if not expense_df.empty else 0.0
+    operating = s["margin"] - s["loss"] - expense
+    return {
+        "sales": s["sales"], "margin": s["margin"], "loss": s["loss"], "expense": expense,
+        "operating_profit": operating,
+        "operating_rate": (operating / s["sales"] * 100) if s["sales"] else 0.0,
+    }
+
+
+def summarize_operating_by_month(sales_df: pd.DataFrame, expense_df: pd.DataFrame) -> pd.DataFrame:
+    """월별 손익: month, sales, margin, loss, expense, operating_profit. 매출 또는 지출이 있는 달만."""
+    cols = ["month", "sales", "margin", "loss", "expense", "operating_profit"]
+    by_sales = summarize_by_month(sales_df)[["month", "sales", "margin", "loss"]]
+    if expense_df.empty:
+        by_exp = pd.DataFrame(columns=["month", "expense"])
+    else:
+        by_exp = (expense_df.assign(month=pd.to_datetime(expense_df["expense_date"]).dt.strftime("%Y-%m"))
+                  .groupby("month", as_index=False)["amount"].sum().rename(columns={"amount": "expense"}))
+    if by_sales.empty and by_exp.empty:
+        return pd.DataFrame(columns=cols)
+    out = by_sales.merge(by_exp, on="month", how="outer")
+    for col in ["sales", "margin", "loss", "expense"]:
+        out[col] = pd.to_numeric(out[col], errors="coerce").fillna(0.0).astype(float)
+    out["operating_profit"] = out["margin"] - out["loss"] - out["expense"]
+    return out.sort_values("month")[cols].reset_index(drop=True)
