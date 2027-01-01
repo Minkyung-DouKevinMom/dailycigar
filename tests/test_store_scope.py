@@ -28,7 +28,7 @@ STORE_B = "영통"
 
 @pytest.fixture(scope="module")
 def scoped(db_path, tmp_path_factory):
-    """(conn, year, month): 최근 월 짝수 주문번호를 영통점으로 옮긴 사본."""
+    """(conn, year, month): 망포 판매가 있는 최근 월의 짝수 주문번호를 영통점으로 옮긴 사본."""
     db.init_store_tables()
     dst = tmp_path_factory.mktemp("storescope") / "cigar.db"
     shutil.copy2(db_path, dst)
@@ -37,7 +37,11 @@ def scoped(db_path, tmp_path_factory):
         "INSERT OR IGNORE INTO store_mst (store_code, store_name, is_active, sort_order) VALUES (?, ?, 1, 99)",
         (STORE_B, "영통점"),
     )
-    ym = c.execute("SELECT MAX(substr(sale_date, 1, 7)) FROM retail_sales").fetchone()[0]
+    # 망포점 판매가 있는 최근 월 (망포 폐점·월초처럼 영통만 있는 달은 제외)
+    ym = c.execute(
+        "SELECT MAX(substr(sale_date, 1, 7)) FROM retail_sales WHERE COALESCE(store_code, ?) = ?",
+        (STORE_A, STORE_A),
+    ).fetchone()[0]
     if not ym:
         pytest.skip("소매 데이터 없음")
     c.execute(
