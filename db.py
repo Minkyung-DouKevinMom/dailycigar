@@ -1864,6 +1864,8 @@ def get_estimate_non_cigar_items():
     return run_query(sql)
 
 def get_store_menu_view(batch_id=None, keyword=""):
+    """매장 메뉴판 조회. 상품 정보는 최신 수입 배치(import_item)에서, 가격(매장운영가·소비자제안가)은
+    현재 가격인 가격 마스터(product_price_mst, 판매 중 행)에서 읽는다. 가격 마스터에 없으면 수입 기록 가격을 쓴다."""
     sql = """
     SELECT
         ib.version_name,
@@ -1873,8 +1875,9 @@ def get_store_menu_view(batch_id=None, keyword=""):
         ii.size_name,
         pm.length_mm,
         pm.ring_gauge,
-        COALESCE(ii.store_retail_price_krw, 0) AS store_retail_price_krw,
-        COALESCE(ii.proposal_retail_price_krw, ii.retail_price_krw, 0) AS proposal_retail_price_krw,
+        COALESCE(NULLIF(pp.store_retail_price_krw, 0), ii.store_retail_price_krw, 0) AS store_retail_price_krw,
+        COALESCE(NULLIF(pp.proposal_retail_price_krw, 0), ii.proposal_retail_price_krw, ii.retail_price_krw, 0)
+            AS proposal_retail_price_krw,
         COALESCE(bp.flavor, '') AS flavor,
         COALESCE(bp.strength, '') AS strength,
         COALESCE(bp.guide, '') AS guide,
@@ -1891,6 +1894,13 @@ def get_store_menu_view(batch_id=None, keyword=""):
         ON TRIM(ii.product_name) = TRIM(bp.product_name)
     LEFT JOIN product_mst pm
         ON ii.product_code = pm.product_code
+    -- 현재 가격: 가격 마스터의 판매 중 행 (상품코드당 1행)
+    LEFT JOIN (
+        SELECT product_code, store_retail_price_krw, proposal_retail_price_krw
+        FROM product_price_mst
+        WHERE id IN (SELECT MAX(id) FROM product_price_mst WHERE is_active = 1 GROUP BY product_code)
+    ) pp
+        ON ii.product_code = pp.product_code
     -- ★ 핵심: 동일 product_name+size_name 중 import_date 최신 배치만
     INNER JOIN (
         SELECT
