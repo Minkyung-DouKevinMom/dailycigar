@@ -1864,7 +1864,8 @@ def get_estimate_non_cigar_items():
     return run_query(sql)
 
 def get_store_menu_view(batch_id=None, keyword=""):
-    ensure_product_price_takeout_column()  # 포장가 컬럼이 없는 DB 대비
+    """매장 메뉴판 조회. 상품 정보는 최신 수입 배치(import_item)에서, 가격(매장운영가·소비자제안가)은
+    현재 가격인 가격 마스터(product_price_mst, 판매 중 행)에서 읽는다. 가격 마스터에 없으면 수입 기록 가격을 쓴다."""
     sql = """
     SELECT
         ib.version_name,
@@ -1874,9 +1875,9 @@ def get_store_menu_view(batch_id=None, keyword=""):
         ii.size_name,
         pm.length_mm,
         pm.ring_gauge,
-        COALESCE(ii.store_retail_price_krw, 0) AS store_retail_price_krw,
-        COALESCE(ii.proposal_retail_price_krw, ii.retail_price_krw, 0) AS proposal_retail_price_krw,
-        COALESCE(pp.takeout_price_krw, 0) AS takeout_price_krw,
+        COALESCE(NULLIF(pp.store_retail_price_krw, 0), ii.store_retail_price_krw, 0) AS store_retail_price_krw,
+        COALESCE(NULLIF(pp.proposal_retail_price_krw, 0), ii.proposal_retail_price_krw, ii.retail_price_krw, 0)
+            AS proposal_retail_price_krw,
         COALESCE(bp.flavor, '') AS flavor,
         COALESCE(bp.strength, '') AS strength,
         COALESCE(bp.guide, '') AS guide,
@@ -1893,7 +1894,12 @@ def get_store_menu_view(batch_id=None, keyword=""):
         ON TRIM(ii.product_name) = TRIM(bp.product_name)
     LEFT JOIN product_mst pm
         ON ii.product_code = pm.product_code
-    LEFT JOIN product_price_mst pp
+    -- 현재 가격: 가격 마스터의 판매 중 행 (상품코드당 1행)
+    LEFT JOIN (
+        SELECT product_code, store_retail_price_krw, proposal_retail_price_krw
+        FROM product_price_mst
+        WHERE id IN (SELECT MAX(id) FROM product_price_mst WHERE is_active = 1 GROUP BY product_code)
+    ) pp
         ON ii.product_code = pp.product_code
     -- ★ 핵심: 동일 product_name+size_name 중 import_date 최신 배치만
     INNER JOIN (
@@ -2462,21 +2468,8 @@ def get_sample_summary_by_partner():
 # product_price_mst
 # ───────────────────────────────────────────
 
-def ensure_product_price_takeout_column():
-    """가격 마스터에 포장가(takeout_price_krw) 컬럼이 없으면 추가. 시가 전용, 미설정은 NULL."""
-    conn = get_conn()
-    try:
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(product_price_mst)").fetchall()}
-        if cols and "takeout_price_krw" not in cols:
-            conn.execute("ALTER TABLE product_price_mst ADD COLUMN takeout_price_krw REAL")
-            conn.commit()
-    finally:
-        conn.close()
-
-
 def get_all_product_price_mst() -> pd.DataFrame:
     """가격 마스터 전체 조회"""
-    ensure_product_price_takeout_column()
     conn = get_conn()
     try:
         return pd.read_sql_query(
@@ -2484,7 +2477,6 @@ def get_all_product_price_mst() -> pd.DataFrame:
             SELECT id, product_name, size_name, product_code,
                    supply_price_krw, retail_price_krw,
                    store_retail_price_krw, proposal_retail_price_krw,
-                   takeout_price_krw,
                    korea_cost_krw, is_active, ref_batch_id, notes,
                    created_at, updated_at
             FROM product_price_mst
@@ -2542,8 +2534,7 @@ def upsert_product_price_mst(
     batch_id: int | None = None,
     notes: str | None = None,
 ):
-    """수입제품 저장 시 가격 마스터 UPSERT (product_name+size_name 기준)
-    포장가(takeout_price_krw)는 매장에서 직접 관리하는 값이라 여기서 덮어쓰지 않는다."""
+    """수입제품 저장 시 가격 마스터 UPSERT (product_name+size_name 기준)"""
     conn = get_conn()
     try:
         conn.execute(
@@ -2586,10 +2577,8 @@ def update_product_price_mst(
     proposal_retail_price_krw: float,
     is_active: int,
     notes: str | None,
-    takeout_price_krw: float | None = None,
 ):
-    """기준정보 화면에서 직접 수정. takeout_price_krw(포장가)는 None 이면 미설정(NULL)."""
-    ensure_product_price_takeout_column()
+    """기준정보 화면에서 직접 수정."""
     conn = get_conn()
     try:
         conn.execute(
@@ -2599,7 +2588,6 @@ def update_product_price_mst(
                 retail_price_krw          = ?,
                 store_retail_price_krw    = ?,
                 proposal_retail_price_krw = ?,
-                takeout_price_krw         = ?,
                 is_active                 = ?,
                 notes                     = ?,
                 updated_at                = DATETIME('now','localtime')
@@ -2608,7 +2596,6 @@ def update_product_price_mst(
             (
                 supply_price_krw, retail_price_krw,
                 store_retail_price_krw, proposal_retail_price_krw,
-                takeout_price_krw,
                 is_active, notes, price_id,
             ),
         )
