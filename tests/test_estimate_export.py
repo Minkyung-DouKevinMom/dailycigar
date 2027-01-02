@@ -99,3 +99,14 @@ def test_amount_text_shows_grade_discounted_amount(sample, template_type):
     nc_total = int((nc_df["qty"] * nc_df["supply_price_krw"]).sum())
     nc_cell = load_workbook(buf)[L["sheet_non_cigar"]][L["amount_text_cell"]]
     assert f"{nc_total:,} 원 (V.A.T. 제외)" in nc_cell.value
+
+
+@pytest.mark.parametrize("template_type", ["A4", "A3"])
+def test_print_setup_centered_equal_margins(sample, template_type):
+    """PDF/인쇄 시 좌우 여백이 같도록 가운데 정렬 + 표 범위만 인쇄 + 가로 한 페이지."""
+    ws, L, n = _build(sample, template_type)
+    assert ws.print_options.horizontalCentered
+    assert ws.page_margins.left == ws.page_margins.right
+    assert ws.sheet_properties.pageSetUpPr.fitToPage and ws.page_setup.fitToWidth == 1
+    first_col = "".join(ch for ch in L["label_cell"] if ch.isalpha())
+    assert ws.print_area.replace("$", "").split("!")[-1].startswith(f"{first_col}1:{L['col_total']}")
