@@ -770,6 +770,18 @@ def _write_estimate_grade_discount_note(ws, layout: dict, partner_info: dict, sh
             pass
 
 
+def _apply_estimate_print_setup(ws, layout: dict):
+    """인쇄/PDF 시 좌우 여백이 같도록: 견적서 표 범위(라벨 열 ~ 합계 열)만 인쇄 영역으로 잡고,
+    가로 가운데 정렬 + 좌우 여백 동일 + 한 페이지에 맞춤 (템플릿 품목 줄 수가 정해져 있어 한 장에 들어감)."""
+    first_col = "".join(ch for ch in layout["label_cell"] if ch.isalpha())
+    ws.print_area = f"{first_col}1:{layout['col_total']}{ws.max_row}"
+    ws.print_options.horizontalCentered = True
+    ws.page_margins.right = ws.page_margins.left
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+
+
 def build_estimate_workbook(
     cigar_df: pd.DataFrame,
     non_cigar_df: pd.DataFrame,
@@ -832,6 +844,9 @@ def build_estimate_workbook(
 
     # 등급 할인은 시가(cigar)에만 적용되므로, 합계 하단 안내문구도 시가 시트에만 표기
     _write_estimate_grade_discount_note(ws_cigar, layout, partner_info, show_grade_discount)
+
+    for ws in (ws_cigar, ws_non_cigar):
+        _apply_estimate_print_setup(ws, layout)
 
     output = io.BytesIO()
     wb.save(output)
